@@ -275,6 +275,53 @@ class StudyTests(LocalAPITest):
         self.assertEqual(report["records"], [legacy])
         self.assertEqual(report["topics"], [])
 
+    def test_paper_ui_chapter_to_score(self):
+        from streamlit.testing.v1 import AppTest
+
+        course = self.create_course("Algorithms")
+        path = shutil.copyfile(APP_PATH, Path.cwd() / "app.py")
+        Path("local_secrets.py").write_text('DEEPSEEK_API_KEY = ""\n', encoding="utf-8")
+
+        def request(url, *, json=None, **kwargs):
+            path = urlsplit(url).path
+            response = self.http.get(path, params=kwargs.get("params")) if json is None else self.http.post(path, json=json)
+            return SimpleNamespace(ok=response.is_success, json=response.json)
+
+        question = {"quiz": "Which are linear?", "options": ["Stack", "Graph", "Queue", "Tree"],
+                    "answer": "AC", "explanation": "Both have a sequential order."}
+        with patch.object(requests, "get", side_effect=request), patch.object(requests, "post", side_effect=request), \
+             patch.object(self.server.httpx, "post", return_value=model_reply(question)):
+            app = AppTest.from_file(str(path), default_timeout=12).run()
+            app.selectbox(key="study_course").select(course["id"]).run()
+            chapter = "chap_" + course["id"]
+            app.text_input(key=chapter + "_name").set_value("Linear")
+            app.multiselect(key=chapter + "_None_topics").select("stack")
+            app.button(key=chapter + "_save").click().run()
+            self.assertFalse(app.exception)
+            prefix = f"paper_{app.session_state.session_id}_{course['id']}"
+            app.selectbox(key=prefix + "_chapter").select("Linear").run()
+            for kind, count in (("choice", 0), ("written", 0), ("multiple", 1)):
+                app.number_input(key=prefix + "_" + kind + "_count").set_value(count)
+            app.run()
+            app.button(key=prefix + "_create").click().run()
+            for _ in range(6):
+                if "paper" in app.session_state[prefix]:
+                    break
+                app.run()
+            self.assertFalse(app.exception)
+            paper = app.session_state[prefix]["paper"]
+            self.assertEqual(paper["chapter"], "Linear")
+            item = paper["items"][0]
+            self.assertEqual(item["topic"], "stack")
+            app.multiselect(key="choice_" + item["quiz_id"]).set_value(["A", "C"]).run()
+            app.button(key=prefix + "_submit").click().run()
+            for _ in range(6):
+                if "result" in app.session_state[prefix]:
+                    break
+                app.run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state[prefix]["result"]["earned"], 10)
+
     def test_review_ui_enters_quiz_and_wrong_answer_retries(self):
         from streamlit.testing.v1 import AppTest
 
@@ -301,11 +348,11 @@ class StudyTests(LocalAPITest):
             self.assertFalse(app.exception)
             app.button(key=f"plan_practice_{topic['id']}").click().run()
             self.assertFalse(app.exception)
-            self.assertEqual(app.session_state.study_tab, "🎯 测验")
+            self.assertEqual(app.session_state.study_tab, "测验")
             first = app.session_state.active_practice
             self.assertEqual(first["topic_id"], topic["id"])
             app.text_area(key=f"answer_{first['quiz_id']}").set_value("unknown")
-            next(button for button in app.button if button.label == "✅ 提交答案").click().run()
+            next(button for button in app.button if button.label == "提交答案").click().run()
             self.assertFalse(app.exception)
             self.assertEqual(app.session_state.practice_grade["score"], 0)
             app.button(key="retry_1").click().run()

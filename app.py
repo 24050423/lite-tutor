@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import os
 import streamlit as st
+import study_ui
 import streamlit.components.v1 as components
 import time
 import json
@@ -13,7 +14,7 @@ from string import Template
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
-st.set_page_config(page_title="智能学习平台 | 极客导师", page_icon="🤖", layout="wide")
+st.set_page_config(page_title="Lite Tutor · 学习工作台", page_icon=":material/auto_stories:", layout="wide")
 
 # 密钥按「环境变量 > local_secrets.py」取，仍然开箱即用，不需要在界面上手填。
 # local_secrets.py 是本机私有文件，已被 .gitignore 排除 —— 这个仓库是公开的，
@@ -30,13 +31,13 @@ DEFAULT_BASE_URL = os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com/v
 # 新会话的开场白
 WELCOME_MESSAGE = {
     "role": "assistant",
-    "content": "你好，极客！我是智能学习平台。请在左侧选择我的运行模式，然后输入你的科学或工程问题。",
+    "content": "今天想学什么？你可以指定一份课件，问我其中的概念，或让我用例子解释难点。",
 }
 
 # 主题调色板，键名对应下面 CSS 模板里的占位符
 THEMES = {
     "浅色": {
-        "bg": "#f8f9fb", "card": "#ffffff", "border": "#e2e8f0",
+        "bg": "#F5F8F7", "card": "#ffffff", "border": "#e2e8f0",
         "text": "#1e293b", "muted": "#334155", "sidebar_bg": "#ffffff",
         "input_bg": "#ffffff", "input_border": "#cbd5e1",
         "extra": "",
@@ -52,6 +53,21 @@ THEMES = {
     [data-testid="stHeader"] { background: transparent; }
     [data-testid="stAppViewContainer"] { color: #e2e8f0; }
     [data-testid="stSidebar"] * { color: #e2e8f0; }
+    [data-testid="stSidebar"] .lt-brand svg {color:#08756b}
+    .stApp [data-testid="stWidgetLabel"] p, .stApp [data-testid="stWidgetLabel"],
+    .stApp [data-testid="stHeader"] button, .stApp .react-aria-ComboBox button,
+    .stApp [data-testid="stMultiSelect"] button, .stApp [data-testid="stMultiSelect"] span,
+    .stApp [data-testid="stExpander"] summary, .stApp [data-testid="stRadio"] label {
+        color:#e2e8f0!important;
+    }
+    .stApp [data-testid="stPopover"] button, .stApp [data-testid="stNumberInput"] button,
+    .stApp [data-testid="stNumberInput"] [data-baseweb="input"] {
+        background:#1e293b!important;color:#e2e8f0!important;border-color:#475569!important;
+    }
+    .stApp input::placeholder, .stApp textarea::placeholder {color:#cbd5e1!important;opacity:1!important}
+    .stApp .study-metrics div:first-child strong, .stApp .lt-heading svg, .stApp a,
+    .stApp [role="tab"][aria-selected="true"] p {color:#5eead4!important}
+    .stApp [data-testid="stAlert"] p {color:#1e293b!important}
     /* 弹层是挂在 body 上的 portal，不在侧边栏子树里，得单独压一遍颜色 */
     [data-testid="stPopoverBody"], [data-testid="stPopoverBody"] * { color: #e2e8f0; }
 
@@ -110,12 +126,11 @@ PAGE_CSS = Template("""
     .stApp { background-color: $bg; }
     .block-container { padding-top: 2rem; max-width: ${page_width}px; }
     h1, h2, h3, h4 { color: $text; font-weight: 700; font-family: $font_family; }
-    .neon-card { background: $card; border: 1px solid $border; border-radius: 12px; padding: 15px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05); color: $muted; font-size: 14px; font-weight: 500;}
     .stChatMessage { background-color: $card; border: 1px solid $border; border-radius: 12px; padding: 15px; box-shadow: 0 2px 4px rgba(0,0,0,0.02); }
     .stChatMessage p { color: $text !important; font-size: ${font_size}px !important; line-height: 1.7 !important; }
     [data-testid="stSidebar"] { background-color: $sidebar_bg; border-right: 1px solid $border; }
     .stTextInput > div > div > input, .stTextArea > div > textarea, .stChatInputContainer { background-color: $input_bg; border: 1px solid $input_border; border-radius: 8px; color: $text; }
-    .stApp p, .stApp li, .stApp label, .stApp span { font-size: ${font_size}px; }
+    .stApp p, .stApp li, .stApp label { font-size: ${font_size}px; }
     a { color: $accent; }
     /* Streamlit 自带控件的强调色默认是红色，不压的话和「主题色」对不上 */
     [data-testid="stTab"][aria-selected="true"] p { color: $accent !important; }
@@ -130,6 +145,59 @@ PAGE_CSS = Template("""
     [data-testid="stRadioOption"][data-selected="true"] > div > div:first-child > div { background-color: $card !important; }
     [data-testid="stChatInputSubmitButton"] { color: $accent !important; }
     [data-testid="stBaseButton-primary"] { background-color: $accent !important; border-color: $accent !important; color: #ffffff !important; }
+    [data-testid="stHeader"] {background:transparent}
+    [data-testid="stToolbar"] [data-testid="stAppDeployButton"],.stAppDeployButton {display:none}
+    .stApp [data-testid="stCaptionContainer"], .stApp [data-testid="stCaptionContainer"] p,
+    .stApp [data-testid="stCaptionContainer"] span {color:$muted!important;font-size:14px;line-height:1.55;opacity:1}
+    .stApp .react-aria-ComboBox [role="group"] {border:1px solid $input_border;background:$input_bg}
+    .stApp .react-aria-ComboBox [role="group"]:focus-within {border-color:$accent}
+    .stApp [data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {padding-top:0}
+    [data-testid="stSidebar"] hr {margin:.4rem 0}
+    [data-testid="stChatMessageAvatarAssistant"] {background:$accent}
+    .stApp [data-testid="stChatInput"] > div {background:$input_bg;border:1px solid $input_border;border-radius:10px}
+    .stApp [data-testid="stChatInput"] textarea {font-size:max(16px,${font_size}px)}
+    .stApp h3 span {font-size:1.18rem}
+    .lt-heading {display:flex;align-items:center;gap:16px}
+    .lt-heading h1 {font:700 32px/1.25 $font_family;letter-spacing:-1px;margin:3px 0;padding:0;color:$text}
+    .lt-heading small {color:$muted;font:500 14px $font_family;letter-spacing:.4px}
+    .lt-heading svg {color:$accent;flex-shrink:0}
+    .lt-brand {display:flex;align-items:center;gap:11px;font:700 22px $font_family;color:$text;letter-spacing:-.6px;margin:4px 0 16px}
+    .lt-brand svg {color:$accent}
+    .stMainBlockContainer {padding-top:3.5rem; padding-bottom:5rem}
+    .stMain h1 {letter-spacing:-.04em;font-size:clamp(1.65rem,3vw,2.15rem);padding:0 0 .5rem}
+    .stApp h3 {font-size:1.18rem;letter-spacing:-.02em}
+    .study-metrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid $border;
+        border-radius:16px;overflow:hidden;background:$card;padding:18px 0;margin:4px 0 10px}
+    .study-metrics div {display:flex;flex-direction:column;gap:6px;padding:0 clamp(12px,2vw,28px);border-left:1px solid $border}
+    .study-metrics div:first-child {border:0}
+    .study-metrics div span {color:$muted;font-size:14px}
+    .study-metrics strong {color:$text;font:650 27px/1.2 $font_family;font-variant-numeric:tabular-nums}
+    .study-metrics div:first-child strong {color:$accent}
+    .stApp [data-testid="stForm"],.stApp [data-testid="stExpander"] details {background:$card;border-color:$border;border-radius:14px}
+    .stApp button {min-height:36px;transition:transform .14s ease,opacity .14s ease}
+    .stApp button:not(:disabled):active {transform:scale(.975)}
+    .stApp :focus-visible {outline:2px solid $accent;outline-offset:3px}
+    .stApp [data-testid="stTabs"] [role="tablist"] {gap:18px}
+    .stApp [data-testid="stProgress"] [role="progressbar"] > div > div {background-color:$accent}
+    .stApp [data-testid="stChatMessage"] {box-shadow:none;padding:1.15rem}
+    @keyframes lt-in {from {opacity:0;transform:translateY(4px)} to {opacity:1;transform:translateY(0)}}
+    [role="tabpanel"]:not([hidden]), .study-metrics {animation:lt-in .18s ease-out}
+    @media (hover:hover) {.stApp button:not(:disabled):hover {transform:scale(1.012)}}
+    @media(max-width:680px) {
+        .stApp [data-testid="stTabs"] [role="tablist"] {flex-wrap:wrap;gap:2px 16px;height:auto}
+        .stApp [data-testid="stTabs"] [role="tab"][aria-selected="true"] {box-shadow:inset 0 -2px $accent}
+        .stApp [data-testid="stTabs"] [data-baseweb="tab-highlight"] {display:none}
+        .lt-heading h1 {font-size:26px}
+        .study-metrics {grid-template-columns:repeat(2,1fr);row-gap:18px}
+        .study-metrics div:nth-child(odd) {border:0}
+        .stApp button {min-height:44px}
+        .stApp input,.stApp textarea {font-size:16px!important}
+        .stMainBlockContainer {padding-inline:1rem}
+    }
+    @media(prefers-reduced-motion:reduce) {
+        .stApp *, .stApp *::after, .stApp *::before {animation:none!important;transition:none!important}
+        .stApp button:hover,.stApp button:active {transform:none!important}
+    }
     $extra
 </style>
 """)
@@ -138,9 +206,9 @@ PAGE_CSS = Template("""
 SETTING_DEFAULTS = {
     "set_font_size": 16,
     "set_theme": "浅色",
-    "set_accent": "#2E75B6",
+    "set_accent": "#08756B",
     "set_font_family": "系统默认",
-    "set_page_width": 950,
+    "set_page_width": 1100,
     "set_typing": "关闭",
     "set_use_kb": True,
 }
@@ -202,13 +270,13 @@ def _conversation_markdown(messages: list, session_id: str) -> str:
         "",
     ]
     for m in messages:
-        who = {"user": "🧑 我", "assistant": "🤖 导师"}.get(m.get("role"), m.get("role", ""))
+        who = {"user": "我", "assistant": "导师"}.get(m.get("role"), m.get("role", ""))
         lines += [f"## {who}", "", str(m.get("content", "")), ""]
     return "\n".join(lines)
 
 
 def _edge_get(base_url: str, path: str, timeout: int = 5, **kwargs):
-    """访问边缘节点，任何失败都返回 None，由调用方兜底。"""
+    """访问学习服务，任何失败都返回 None，由调用方兜底。"""
     try:
         resp = requests.get(f"{base_url.rstrip('/')}{path}", timeout=timeout, **kwargs)
         return resp.json() if resp.ok else None
@@ -261,13 +329,13 @@ def _retrieval_hit(context: str) -> bool:
 def _referenced_note(scope: str, context: str) -> str:
     """题目下面那行「出题依据」。"""
     if not _retrieval_hit(context):
-        return "⚠️ 知识库里没检索到相关内容，这道题是模型凭自己的知识出的"
+        return "知识库里没检索到相关内容，这道题是模型凭自己的知识出的"
     pages = _referenced_pages(context)
     if pages:
         where = "《%s》" % scope if scope else "知识库里的"
-        return "📖 出题依据：%s第 %s 页" % (where, "、".join(str(p) for p in pages))
+        return "出题依据：%s第 %s 页" % (where, "、".join(str(p) for p in pages))
     where = "《%s》" % scope if scope else "知识库"
-    return "📖 出题依据：%s检索到的正文（这份资料没有页码标记）" % where
+    return "出题依据：%s检索到的正文（这份资料没有页码标记）" % where
 
 
 # 检索回来的原文怎么交给模型。要点是「能答就按它答、答不了就说没写到」——
@@ -399,7 +467,7 @@ def _study_post(base_url: str, path: str, payload: dict, timeout: int = 30) -> d
     try:
         response = requests.post(f"{base_url.rstrip('/')}{path}", json=payload, timeout=timeout)
         data = response.json()
-        if data.get("status") in {"success", "pending"}:
+        if data.get("job_id") or data.get("status") in {"success", "pending"}:
             return data
         return {"status": "error", "message": data.get("message") or "请求内容无效"}
     except requests.Timeout:
@@ -410,14 +478,15 @@ def _study_post(base_url: str, path: str, payload: dict, timeout: int = 30) -> d
 
 def _queue_practice(payload: dict, course_id: str | None = None) -> None:
     st.session_state.pending_practice = payload
+    st.session_state.next_practice_mode = "单题练习"
     st.session_state.next_study_course = course_id
-    st.session_state.next_study_tab = "🎯 测验"
+    st.session_state.next_study_tab = "测验"
     st.rerun()
 
 
 def _render_grade(record: dict) -> None:
     score = record.get("score")
-    if score is not None:
+    if score is not None and "earned" not in record:
         st.caption(f"得分 {score} / 100 · 75 分通过")
     if record.get("duplicate"):
         st.info("这道题已提交，以下是首次提交的结果。")
@@ -427,9 +496,11 @@ def _render_grade(record: dict) -> None:
         st.caption("评分方式 · 模型逐项评分")
     elif record.get("grading_method") == "keyword":
         st.caption("评分方式 · 关键词匹配")
+    elif record.get("grading_method") == "objective":
+        st.caption("评分方式 · 标准答案核对")
     elif record.get("grading_method") == "choice":
         st.caption("评分方式 · 按标准选项判分")
-    labels = {"met": "✅ 达到", "partial": "🟡 部分达到", "missed": "❌ 未达到"}
+    labels = {"met": "达到", "partial": "部分达到", "missed": "未达到"}
     for item in record.get("items", []):
         st.markdown(f"**{labels[item['status']]} · {item['keyword']}**")
         st.write(f"评分要点 · {item['expected']}")
@@ -502,8 +573,6 @@ if st.session_state.get("_reset_settings"):
 
 _theme = THEMES.get(st.session_state.set_theme, THEMES["浅色"])
 accent = st.session_state.set_accent
-chart_text = _theme["muted"]
-card_bg = _theme["card"]
 text_color = _theme["text"]
 
 st.markdown(
@@ -518,27 +587,31 @@ st.markdown(
 )
 
 with st.sidebar:
-    st.title("⚙️ 战情室控制台")
+    st.markdown('<div class="lt-brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">'
+                '<rect width="32" height="32" rx="9" fill="currentColor"/>'
+                '<path d="M7 9q5-1 9 2 4-3 9-2v14q-5-1-9 2-4-3-9-2zM16 11v14" fill="none" '
+                'stroke="white" stroke-width="1.8" stroke-linejoin="round"/></svg>Lite Tutor</div>',
+                unsafe_allow_html=True)
 
     # 连接/模型/外观/便利设置全部收进这个弹层，点齿轮展开。
     # 内容分三个 Tab：全塞一列的话弹层比屏幕还高，底部控件会被切掉。
-    with st.popover("⚙️ 设置", use_container_width=True):
-        set_tab_conn, set_tab_look, set_tab_misc = st.tabs(["🔌 连接", "🎨 外观", "⚡ 便利"])
+    with st.popover("设置", icon=":material/settings:", use_container_width=True):
+        set_tab_conn, set_tab_look, set_tab_misc = st.tabs(["连接", "外观", "便利"])
 
         with set_tab_conn:
             openclaw_url = st.text_input("OpenClaw Base URL", value=DEFAULT_BASE_URL)
-            edge_url = st.text_input("Edge Node URL", value="http://127.0.0.1:8000")
+            edge_url = st.text_input("学习服务 URL", value="http://127.0.0.1:8000")
             model_name = st.text_input("Model", value="deepseek-chat")
             temperature = st.slider("Temperature", min_value=0.0, max_value=1.5, value=0.6, step=0.1)
             max_tokens = st.slider("Max Tokens", min_value=128, max_value=4096, value=1024, step=64)
             st.text_area("System Prompt", key="system_prompt", height=90)
             mode = st.radio(
-                "算力自适应模式：",
+                "对话模式",
                 ("Lite 模式 (纯文本云端)", "Standard 模式 (多模态交互)", "Pro 模式 (本地沙箱计算)"),
                 index=1,
             )
             st.toggle(
-                "📚 回答前先查知识库", key="set_use_kb",
+                "回答前先查知识库", key="set_use_kb",
                 help="开启后每次提问都会先检索资料库，把命中原文交给模型再作答，答完注明参考了哪几页。"
                      "代价是每轮多一次检索、每次多带约 1000 字上下文，回答会慢一点。"
                      "需要 Edge Node 起着；连不上就自动跳过，不影响正常对话。",
@@ -559,8 +632,8 @@ with st.sidebar:
         with set_tab_misc:
             st.radio("打字机效果", ("关闭", "快", "中", "慢"), key="set_typing", horizontal=True,
                      help="回答逐字显示的速度；嫌慢可以关掉")
-            st.caption("💡 小提示：会话 ID 会写进地址栏，刷新页面不会丢对话；"
-                       "「📤 导出」可以把当前对话存成 Markdown。")
+            st.caption("小提示：会话 ID 会写进地址栏，刷新页面不会丢对话；"
+                       "「导出」可以把当前对话存成 Markdown。")
 
     # 控件都建好了再比对存盘 —— 值真变了才写，避免每次 rerun 都动文件
     _current_settings = {_k: st.session_state.get(_k) for _k in SETTING_DEFAULTS}
@@ -568,17 +641,9 @@ with st.sidebar:
         st.session_state["_persisted_settings"] = _current_settings
         _save_ui_settings()
 
-    st.markdown("---")
-    st.subheader("📊 诊断状态看板")
-    if "Lite" in mode:
-        st.info("当前状态：低功耗云端推理\n\n适合设备：老旧设备、无 GPU 终端\n\n优势：极致普惠教育")
-    elif "Standard" in mode:
-        st.success("当前状态：多模态交互模式\n\n支持：PDF课件导入、语义评分\n\n优势：专属知识库定制化辅导")
-    else:
-        st.error("当前状态：物理机沙盒接管\n\n触发机制：MCP 原子化工具链\n\n优势：100% 零幻觉代码与数学推演")
-
-    st.markdown("---")
-    st.subheader("🕘 历史会话")
+    st.caption(f"{mode.split()[0]} 模式 · {model_name}")
+    st.divider()
+    st.subheader("学习会话")
 
     def _switch_to(sid: str):
         """切会话：内存状态、对话内容、题目状态、地址栏一起换。"""
@@ -610,14 +675,14 @@ with st.sidebar:
         session_ids.insert(0, current_sid)
 
     # 侧边栏一行塞三个按钮的话文字会被截成省略号，所以「新建」单独一行
-    if st.button("➕ 新建会话", use_container_width=True, key="btn_new_session",
+    if st.button("新建会话", icon=":material/add:", use_container_width=True, key="btn_new_session",
                  help="开一个空白会话"):
         _switch_to(str(uuid.uuid4())[:8])
         st.rerun()
 
     act_exp, act_del = st.columns(2)
     act_exp.download_button(
-        "📤 导出",
+        "导出",
         data=_conversation_markdown(st.session_state.messages, current_sid),
         file_name=f"对话_{current_sid}_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
         mime="text/markdown",
@@ -629,7 +694,7 @@ with st.sidebar:
     # 平时不挂垃圾桶——列表是用来切会话的，一排垃圾桶杵在那儿容易误点。
     del_mode = bool(st.session_state.get("delete_mode"))
     if act_del.button(
-        "✖️ 退出删除" if del_mode else "🗑️ 删除",
+        "退出删除" if del_mode else "删除",
         use_container_width=True,
         key="btn_del_session",
         type="primary" if del_mode else "secondary",
@@ -643,7 +708,7 @@ with st.sidebar:
     # 找昨天那次对话要一个个读过去；现在全部摆在明面上，一行一个。
     st.caption(f"共 {len(session_ids)} 个会话（最近的在上面）")
     if del_mode:
-        st.caption("🗑️ 删除模式：点右侧垃圾桶删哪条")
+        st.caption("删除模式：点右侧垃圾桶删哪条")
     for sid in session_ids:
         meta = session_meta.get(sid, {})
         stamp = (meta.get("updated_at") or "")[:16].replace("T", " ")
@@ -654,9 +719,9 @@ with st.sidebar:
         # 二次确认就地展开在这一行里。做成列表下面的一个确认框是不行的——
         # 会话一多，底下冒出来的确认框八成在屏幕外，用户根本看不见。
         if st.session_state.get("pending_delete_sid") == sid:
-            st.caption(f"⚠️ 删除《{title}》？对话和答题记录一并清掉，不可撤销")
+            st.caption(f"删除《{title}》？对话和答题记录一并清掉，不可撤销")
             c_yes, c_no = st.columns(2)
-            if c_yes.button("✅ 删除", type="primary", use_container_width=True,
+            if c_yes.button("删除", type="primary", use_container_width=True,
                             key=f"delyes_{sid}"):
                 ok, tip = _delete_remote_session(edge_url, sid)
                 if ok:
@@ -667,7 +732,7 @@ with st.sidebar:
                     st.rerun()
                 else:
                     st.error(f"删除失败：{tip}")
-            if c_no.button("✖️ 取消", use_container_width=True, key=f"delno_{sid}"):
+            if c_no.button("取消", use_container_width=True, key=f"delno_{sid}"):
                 st.session_state.pending_delete_sid = None
                 st.rerun()
             continue
@@ -679,7 +744,7 @@ with st.sidebar:
         else:
             c_pick, c_del = st.container(), None
         if c_pick.button(
-            f"{'📍 ' if is_current else ''}{title} · {count}条",
+            f"{title} · {count} 条",
             key=f"pick_{sid}",
             use_container_width=True,
             type="primary" if is_current else "secondary",
@@ -690,7 +755,7 @@ with st.sidebar:
             _switch_to(sid)
             st.rerun()
         if c_del is not None and c_del.button(
-            "🗑️", key=f"delpick_{sid}", use_container_width=True,
+            "删除", key=f"delpick_{sid}", use_container_width=True,
             help=f"删除《{title}》，连同答题记录",
         ):
             st.session_state.pending_delete_sid = sid
@@ -700,51 +765,54 @@ with st.sidebar:
     if not url_sid:
         st.query_params["sid"] = current_sid
 
-# ── 顶部标题 ──
-header_left, header_right = st.columns([3, 2], vertical_alignment="center")
-with header_left:
-    st.title("🛰️ 智能学习平台 战情室")
-    st.caption("端云双脑协同 | OpenClaw 路由 | 本地物理算力")
-with header_right:
-    status = "就绪" if openclaw_url.strip() else "未配置"
-    st.markdown(
-        f"""
-        <div class="neon-card hud">
-            <div>连接状态：{status}</div>
-            <div>当前模式：{mode}</div>
-            <div>模型：{model_name}</div>
-            <div>会话ID：{st.session_state.session_id}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-st.markdown(" ")
-
-# ===================== Tab主界面 =====================
+# 课程概览
 documents = _fetch_documents(edge_url) if edge_url.strip() else None
 course_list = (_edge_get(edge_url, "/courses") or {}).get("courses", []) if edge_url.strip() else []
 courses = {course["id"]: course for course in course_list}
 if "next_study_course" in st.session_state:
     requested_course = st.session_state.pop("next_study_course")
     st.session_state.study_course = requested_course if requested_course in courses else None
-course_id = st.selectbox("学习课程", [None, *courses], key="study_course",
-                         format_func=lambda item: courses[item]["name"] if item else "当前会话（含旧记录）")
+header, selector = st.columns([3, 2], vertical_alignment="center")
+with header:
+    today = datetime.now().strftime("%Y 年 %m 月 %d 日")
+    st.markdown(f"""
+    <div class="lt-heading">
+      <svg width="64" height="64" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <circle cx="32" cy="32" r="32" fill="currentColor" opacity=".1"/>
+        <path d="m12 39 20 10 20-10m-40-7 20 10 20-10" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/>
+        <path d="m12 25 20-10 20 10-20 10z" fill="currentColor"/>
+        <path d="m24 19 20 10v10" stroke="#e59d42" stroke-width="2.6" stroke-linecap="round"/>
+      </svg>
+      <div><small>{today}</small><h1>学习工作台</h1></div>
+    </div>""", unsafe_allow_html=True)
+course_id = selector.selectbox("学习课程", [None, *courses], key="study_course",
+                         format_func=lambda item: courses[item]["name"] if item else "当前会话")
 course = courses.get(course_id)
+stats = _edge_get(edge_url, "/learning_stats",
+                  params={"session_id": st.session_state.session_id, **({"course_id": course_id} if course else {})})
+records = (stats or {}).get("records", [])
+topic_stats = (stats or {}).get("topics", [])
+legacy_records = [record for record in records if not record.get("topic_id")]
+
+review_path = f"/courses/{quote(course_id, safe='')}/review" if course else None
+review = _edge_get(edge_url, review_path) if review_path else None
+study_ui.overview(stats, review, documents)
+if stats is None:
+    st.warning("学习服务暂时无法连接，请在侧栏设置中检查后端地址。")
 if next_tab := st.session_state.pop("next_study_tab", None):
     st.session_state.study_tab = next_tab
 tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
-    ["🧭 对话学习", "🎯 测验", "📈 掌握曲线", "❌ 错题本", "🧠 思维导图", "📚 资料库", "🗓️ 复习路径"],
+    ["对话", "测验", "学习分析", "错题本", "思维导图", "资料库", "复习计划"],
     key="study_tab", on_change="rerun",
 )
 
 # ==================== Tab1：对话 ====================
 with tab1:
-    st.subheader("🧭 任务对话")
+    st.subheader("对话学习")
     knowledge_enabled = bool(st.session_state.get("set_use_kb"))
     chat_source = _document_scope("检索范围", "chat_scope_input", documents) if knowledge_enabled else None
     if knowledge_enabled:
-        st.caption("提问和命中的资料片段会发送给配置的大模型。回答中的出处可展开核对原文。")
+        st.caption("问题和相关资料片段会发送给所选模型。回答中的出处可展开查看原文。")
     for msg in st.session_state.messages:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"] if isinstance(msg["content"], str) else msg["content"])
@@ -807,7 +875,15 @@ with tab1:
         except Exception as e:
             return f"Tool execution error: {e}"
 
-    if prompt := st.chat_input("向极客导师提问..."):
+    if len(st.session_state.messages) == 1 and st.session_state.messages[0].get("role") == "assistant":
+        for_tab = {"导入学习资料": ("资料库", "upload_file"), "开始练习": ("测验", "edit_note"),
+                   "创建课程" if not course else "查看复习计划": ("复习计划", "calendar_month")}
+        with st.container(horizontal=True, gap="small"):
+            for label, (target, symbol) in for_tab.items():
+                if st.button(label, icon=f":material/{symbol}:", key=f"jump_{symbol}"):
+                    st.session_state.next_study_tab = target
+                    st.rerun()
+    if prompt := st.chat_input("输入问题，按 Enter 发送"):
         turn_quiz_id = st.session_state.get("chat_quiz_id")
         user_content = prompt
         display_text = prompt
@@ -829,7 +905,7 @@ with tab1:
                 # 开知识库的话，先拿这句话去检索一次。检索放在请求模型之前，
                 # 慢的时候用户能看到「正在查资料库」，不是干等
                 if knowledge_enabled:
-                    with st.spinner("📚 正在查资料库..."):
+                    with st.spinner("正在查资料库..."):
                         retrieval = _search_knowledge(edge_url, prompt, chat_source)
                 references = retrieval.get("references") or []
                 rag_context = _format_cited_context(references) if references else retrieval.get("context", "")
@@ -948,7 +1024,14 @@ with tab1:
 
 # ==================== Tab2：测验 ====================
 with tab2:
-    st.subheader("🎯 测验模式")
+    st.subheader("练习与测验")
+    if mode_request := st.session_state.pop("next_practice_mode", None):
+        st.session_state.practice_mode = mode_request
+    practice_tab, paper_tab = st.tabs(["单题练习", "综合测验"], key="practice_mode", on_change="rerun")
+with paper_tab:
+    study_ui.paper_panel(course, edge_url, _edge_get, _study_post, _render_grade,
+                         lambda refs: _render_citations(refs, edge_url, documents))
+with practice_tab:
     if course:
         topic_labels = {item["id"]: item["name"] for item in course["topics"]}
         topic_id = st.selectbox("练习知识点", list(topic_labels), key=f"topic_{course_id}",
@@ -965,8 +1048,13 @@ with tab2:
         quiz_request = {"question": quiz_topic.strip(), "source": quiz_scope}
 
     pending = st.session_state.pop("pending_practice", None)
-    if st.button("📝 出题", key="generate_practice"):
-        pending = quiz_request
+    kinds = {"auto": "自动选择", **study_ui.KINDS}
+    type_col, level_col = st.columns(2)
+    kind = type_col.selectbox("题型", list(kinds), format_func=kinds.get, key="practice_kind")
+    level = level_col.selectbox("难度", list(study_ui.LEVELS) if course else ["medium", "easy", "hard"],
+                                format_func=study_ui.LEVELS.get, key=f"practice_level_{course_id}")
+    if st.button("生成练习", key="generate_practice", type="primary", icon=":material/arrow_forward:"):
+        pending = {**quiz_request, "question_type": kind, "difficulty": level}
     if pending is not None:
         with st.spinner("正在准备题目…"):
             result = _study_post(edge_url, "/quiz", {"n_results": 4, "question_type": "auto", **pending}, timeout=90)
@@ -980,7 +1068,7 @@ with tab2:
 
     quiz = st.session_state.get("active_practice")
     if quiz and quiz.get("course_id") == course_id:
-        st.markdown(f"**📝 题目**\n\n{quiz['quiz']}")
+        st.markdown(f"**题目**\n\n{quiz['quiz']}")
         if quiz.get("topic"):
             st.caption(f"知识点 · {quiz['topic']}")
         if quiz.get("sources"):
@@ -988,10 +1076,10 @@ with tab2:
         if quiz.get("generation_method") == "template":
             st.caption("模型出题不可用，本题使用本地模板。")
         if quiz.get("citations"):
-            st.caption("📖 本题引用")
+            st.caption("本题引用")
             _render_citations(quiz["citations"], edge_url, documents)
         elif quiz.get("references"):
-            st.caption("📖 出题时提供的参考片段")
+            st.caption("出题时提供的参考片段")
             _render_citations(quiz["references"], edge_url, documents)
         elif quiz.get("source_type") == "provided":
             st.caption("本题使用手动提供的背景资料。")
@@ -1004,12 +1092,8 @@ with tab2:
         quiz_id = quiz.get("quiz_id") or "legacy"
         if grade is None:
             with st.form("answer_form"):
-                if options := quiz.get("options"):
-                    answer = st.radio("选择一个答案", list(options), index=None, key=f"choice_{quiz_id}",
-                                      format_func=lambda label: f"{label}. {options[label]}") or ""
-                else:
-                    answer = st.text_area("你的回答", key=f"answer_{quiz_id}", height=120, max_chars=12000)
-                submitted = st.form_submit_button("✅ 提交答案")
+                answer = study_ui.answer_input(quiz)
+                submitted = st.form_submit_button("提交答案")
             if submitted:
                 if not answer.strip():
                     st.warning("请先填写答案。")
@@ -1034,15 +1118,9 @@ with tab2:
             if quiz.get("quiz_id") and st.button("继续练习这个知识点", key="practice_again"):
                 _queue_practice({"retry_quiz_id": quiz["quiz_id"]}, quiz.get("course_id"))
 
-stats = _edge_get(edge_url, "/learning_stats",
-                  params={"session_id": st.session_state.session_id, **({"course_id": course_id} if course else {})})
-records = (stats or {}).get("records", [])
-topic_stats = (stats or {}).get("topics", [])
-legacy_records = [record for record in records if not record.get("topic_id")]
-
 # ==================== Tab3：掌握曲线 ====================
 with tab3:
-    st.subheader("📈 知识点掌握曲线")
+    st.subheader("知识点通过率")
     if stats is None:
         st.info("暂时无法读取学习记录。")
     elif not records:
@@ -1055,23 +1133,9 @@ with tab3:
             labels = [f"{item['name']} · {courses.get(by_topic[item['id']], {}).get('name', '独立练习')}"
                       for item in topic_stats]
         values = [round(item["passed"] / item["total"] * 100) for item in topic_stats]
-        components.html(f"""
-        <div id="curve_chart" style="width:100%;height:380px;"></div>
-        <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
-        <script>
-        var chart = echarts.init(document.getElementById('curve_chart'));
-        window.addEventListener('resize', function(){{ chart.resize(); }});
-        chart.setOption({{
-            tooltip: {{ trigger: 'axis' }},
-            xAxis: {{type: 'category', data: {_js_data(labels)}, axisLabel: {{color: '{chart_text}', rotate: 30}}}},
-            yAxis: {{type: 'value', min: 0, max: 100, axisLabel: {{color: '{chart_text}', formatter: '{{value}}%'}}}},
-            series: [{{name: '练习通过率', type: 'line', data: {_js_data(values)}, symbolSize: 8,
-                      itemStyle: {{color: '{accent}'}}}}]
-        }});
-        </script>
-        """, height=400)
         for item, label, value in zip(topic_stats, labels, values):
-            st.write(f"{label} · {value}%（{item['passed']} / {item['total']} 次通过）")
+            st.progress(value, text=f"{label} · {value}%（{item['passed']} / {item['total']} 次通过）")
+        st.caption("通过率按已完成练习统计。复习计划中的掌握度还会考虑难度与时间。")
     if legacy_records:
         with st.expander(f"待归类的旧练习 · {len(legacy_records)} 条"):
             for record in legacy_records:
@@ -1079,7 +1143,7 @@ with tab3:
 
 # ==================== Tab4：错题本 ====================
 with tab4:
-    st.subheader("❌ 错题本")
+    st.subheader("错题本")
     for item in (stats or {}).get("pending", []):
         st.write("待评分", item["question"], item["answer"])
         answer = item["answer"]
@@ -1114,7 +1178,7 @@ with tab4:
             st.write(record.get("answer", ""))
             _render_grade(record)
             _render_citations(record.get("citations") or [], edge_url, documents)
-            if (record.get("quiz_id") or question) and st.button("🔁 同知识点重练", key=f"retry_{number}"):
+            if (record.get("quiz_id") or question) and st.button("同知识点重练", key=f"retry_{number}"):
                 if record.get("quiz_id"):
                     payload = {"retry_quiz_id": record.get("last_quiz_id") or record["quiz_id"]}
                 else:
@@ -1124,7 +1188,7 @@ with tab4:
 
 # ==================== Tab5：思维导图 ====================
 with tab5:
-    st.subheader("🧠 知识点思维导图")
+    st.subheader("知识点思维导图")
     extra_key = f"extra_topics_{course_id or st.session_state.session_id}"
     extra_topics = st.session_state.setdefault(extra_key, [])
     extra_col, action_col = st.columns([4, 1])
@@ -1132,7 +1196,7 @@ with tab5:
         extra = st.text_input("手动添加知识点到本次导图", max_chars=100, key="extra_topic")
     with action_col:
         st.write("")
-        if st.button("➕ 添加", key="add_graph_topic") and extra.strip() and extra.strip() not in extra_topics:
+        if st.button("添加", key="add_graph_topic") and extra.strip() and extra.strip() not in extra_topics:
             extra_topics.append(extra.strip())
     nodes = [{"id": "root", "name": course["name"] if course else "当前会话", "symbolSize": 62,
               "itemStyle": {"color": accent}}]
@@ -1164,8 +1228,8 @@ with tab5:
 
 # ==================== Tab6：资料库 ====================
 with tab6:
-    st.subheader("📚 资料库")
-    st.caption("支持 PDF / Word / PPT。导入后会自动转成 PDF，点「👁️ 查看」就能在页面里直接翻阅，"
+    st.subheader("资料库")
+    st.caption("支持 PDF / Word / PPT。导入后会自动转成 PDF，点「查看」就能在页面里直接翻阅，"
                "同时正文会进入知识库供出题和问答引用。")
 
     def _fmt_size(n: int) -> str:
@@ -1193,7 +1257,7 @@ with tab6:
             help="单个文件 200MB 以内。同名文件会被视为更新，自动替换旧的那份。",
         )
     with btn_col:
-        import_clicked = st.button("📥 导入资料库", use_container_width=True,
+        import_clicked = st.button("导入资料库", use_container_width=True,
                                    disabled=uploaded is None, key="btn_import_doc")
 
     if import_clicked and uploaded is not None:
@@ -1206,7 +1270,7 @@ with tab6:
                 )
                 data = resp.json() if resp.content else {}
                 if resp.ok and data.get("status") == "success":
-                    st.session_state["doc_flash"] = ("success", "✅ " + data.get("message", "导入成功"))
+                    st.session_state["doc_flash"] = ("success", "" + data.get("message", "导入成功"))
                 else:
                     st.session_state["doc_flash"] = ("error", "导入失败：" + data.get("message", f"HTTP {resp.status_code}"))
             except Exception as e:
@@ -1219,7 +1283,7 @@ with tab6:
 
     # ---- 列表 ----
     if documents is None:
-        st.error("连不上边缘节点，取不到资料列表。检查左侧「⚙️ 设置 → 连接」里的 Edge Node URL。")
+        st.error("连不上学习服务，取不到资料列表。检查左侧「设置 → 连接」里的 学习服务 URL。")
         documents = []
     elif not documents:
         st.info("资料库还是空的，上面传一份课件试试～")
@@ -1233,7 +1297,7 @@ with tab6:
             name = doc.get("name", "未命名")
             is_viewing = bool(doc_id) and doc_id == viewing
 
-            # 后面三列要给够宽度，不然「👁️ 查看」会被省略成「…」
+            # 后面三列要给够宽度，不然「查看」会被省略成「…」
             info, c_view, c_dl, c_del = st.columns([4, 1.4, 1.4, 1.4], vertical_alignment="center")
             with info:
                 bits = []
@@ -1251,12 +1315,12 @@ with tab6:
                 )
             with c_view:
                 if doc_id and doc.get("previewable"):
-                    if st.button("👁️ 查看" if not is_viewing else "📖 收起",
+                    if st.button("查看" if not is_viewing else "收起",
                                  use_container_width=True, key=f"view_{doc_id}"):
                         st.session_state["viewing_doc"] = None if is_viewing else doc_id
                         st.rerun()
                 else:
-                    st.button("👁️ 查看", use_container_width=True, disabled=True,
+                    st.button("查看", use_container_width=True, disabled=True,
                               key=f"view_na_{doc_id or name}",
                               help=doc.get("preview_note") or "这份资料没有可预览的 PDF")
             with c_dl:
@@ -1267,12 +1331,12 @@ with tab6:
                     st.button("⬇️ 下载", use_container_width=True, disabled=True,
                               key=f"dl_na_{name}", help="只有知识库切片，没有原件")
             with c_del:
-                if st.button("🗑️ 删除", use_container_width=True, key=f"del_doc_{doc_id or name}"):
+                if st.button("删除", use_container_width=True, key=f"del_doc_{doc_id or name}"):
                     st.session_state["pending_doc_delete"] = doc_id or f"__source__{name}"
                     st.rerun()
 
             if not doc.get("indexed") and doc.get("note"):
-                st.caption(f"⚠️ {doc['note']}")
+                st.caption(f"{doc['note']}")
 
     # ---- 删除确认 ----
     pending = st.session_state.get("pending_doc_delete")
@@ -1296,7 +1360,7 @@ with tab6:
                     resp = requests.delete(f"{edge_url.rstrip('/')}/document/{pending}", timeout=60)
                 data = resp.json() if resp.content else {}
                 if data.get("status") == "success":
-                    st.session_state["doc_flash"] = ("success", "✅ " + data.get("message", "已删除"))
+                    st.session_state["doc_flash"] = ("success", "" + data.get("message", "已删除"))
                     if st.session_state.get("viewing_doc") == pending:
                         st.session_state["viewing_doc"] = None
                 else:
@@ -1318,7 +1382,7 @@ with tab6:
             with head_l:
                 st.markdown(f"**正在查看：{doc.get('name')}**")
             with head_r:
-                if st.button("✖️ 关闭", use_container_width=True, key="close_viewer"):
+                if st.button("关闭", use_container_width=True, key="close_viewer"):
                     st.session_state["viewing_doc"] = None
                     st.rerun()
             # 这里不能图省事用 st.iframe：它会给 iframe 挂 sandbox，而 sandbox 里没有
@@ -1331,19 +1395,18 @@ with tab6:
                 unsafe_allow_html=True,
             )
             st.caption(
-                "💡 浏览器自带的 PDF 阅读器：可以缩放、翻页、搜索，右上角也能直接下载。"
+                "浏览器自带的 PDF 阅读器：可以缩放、翻页、搜索，右上角也能直接下载。"
                 "打不开时 [在新标签页打开](%s)。" % preview_url
             )
 
 # ==================== Tab7：复习路径 ====================
 with tab7:
-    st.subheader("🗓️ 复习路径")
+    st.subheader("复习计划")
     if course:
         st.write(course["name"])
         if course["goal"]:
             st.caption(f"学习目标 · {course['goal']}")
-        review_path = f"/courses/{quote(course_id, safe='')}/review"
-        review = _edge_get(edge_url, review_path)
+        study_ui.chapter_editor(course, _study_post, edge_url)
         if not review or review.get("status") != "success":
             st.info("暂时无法读取复习计划。")
         else:
@@ -1354,6 +1417,11 @@ with tab7:
                 label = "待复习" if task["due_now"] else "已安排"
                 with st.expander(f"{label} · {task['name']}"):
                     st.write(task["reason"])
+                    if "recommendation" in task:
+                        st.caption(task["recommendation"])
+                        st.write("建议难度", study_ui.LEVELS[task["difficulty"]])
+                        if task["mastery"] is not None:
+                            st.progress(task["mastery"], text=f"估计掌握度 {task['mastery']}%")
                     st.caption(f"已练 {task['total']} 次 · 通过 {task['passed']} 次")
                     if task["due"]:
                         st.caption(f"复习时间 · {task['due'][:16].replace('T', ' ')}")
@@ -1393,6 +1461,6 @@ with tab7:
                                  "goal": goal, "sources": sources, "topics": names.splitlines()})
             if result["status"] == "success":
                 st.session_state.next_study_course = result["course"]["id"]
-                st.session_state.next_study_tab = "🗓️ 复习路径"
+                st.session_state.next_study_tab = "复习计划"
                 st.rerun()
             st.error(result["message"])
