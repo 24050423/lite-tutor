@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from vendor.deeptutor.services.practice.scheduler import schedule
+from vendor.deeptutor.learning.mastery import compute_mastery
 
 PASS_SCORE = 75
 POINTS = {"met": 1.0, "partial": 0.5, "missed": 0.0}
@@ -99,6 +100,63 @@ def summarize(records: list[dict]) -> list[dict]:
     return list(grouped.values())
 
 
+def mistakes(records: list[dict]) -> list[dict]:
+    """Replay each retry chain. A second immediate success is not spaced practice."""
+    chains = {}
+    legacy = []
+    for record in sorted(records, key=lambda item: item.get("timestamp", "")):
+        failed = record.get("result") != "校验通过"
+        quiz_id = record.get("quiz_id")
+        if not quiz_id or not record.get("timestamp"):
+            if failed:
+                legacy.append({**record, "progress": "待复习"})
+            continue
+        chain = chains.setdefault(record.get("chain_id") or quiz_id, {})
+        if failed:
+            chain.update(record, progress="待复习")
+        elif not chain:
+            continue
+        elif chain["progress"] == "待复习":
+            at = datetime.fromisoformat(record["timestamp"]).timestamp()
+            chain.update(progress="初步掌握", check_at=schedule({}, "good", at)["due_at"])
+        elif datetime.fromisoformat(record["timestamp"]).timestamp() >= chain["check_at"]:
+            chain["progress"] = "已掌握"
+        chain["last_quiz_id"] = quiz_id
+    return legacy + [item for item in chains.values() if item]
+
+
+def rating_for(record: dict) -> str:
+    score = record.get("score")
+    if score is None:
+        return "good" if record["result"] == "校验通过" else "again"
+    if score < PASS_SCORE:
+        return "again"
+    if score < 90:
+        return "hard"
+    if score == 100 and record.get("difficulty") == "hard":
+        return "easy"
+    return "good"
+
+
+def recommendation(history: list[dict], now: datetime) -> dict:
+    recent = sorted((r for r in history if not r.get("pending") and r.get("timestamp")),
+                    key=lambda r: r["timestamp"])[-5:]
+    if not recent:
+        return {"mastery": None, "difficulty": "easy", "recommendation": "暂无成绩，先做基础题"}
+    credits = []
+    for row in recent:
+        score = row.get("score")
+        if score is None:
+            score = 100 if row["result"] == "校验通过" else 0
+        adjustment = {"easy": -10, "medium": 0, "hard": 10}.get(row.get("difficulty"), 0)
+        credits.append((score + adjustment) / 100)
+    days = max(0, (now - datetime.fromisoformat(recent[-1]["timestamp"])).days)
+    estimate = round(100 * compute_mastery(credits) * 0.5 ** (days / 30))
+    level = "easy" if estimate < 60 else "hard" if estimate >= 85 and len(recent) >= 2 else "medium"
+    return {"mastery": estimate, "difficulty": level,
+            "recommendation": f"最近 {len(recent)} 次按难度和先后加权，距上次 {days} 天，估计掌握度 {estimate}%"}
+
+
 def review_queue(course: dict, attempts: list[dict], progress: dict, now: datetime) -> list[dict]:
     by_topic: dict[str, list[dict]] = {}
     for record in sorted(attempts, key=lambda item: item.get("timestamp", "")):
@@ -115,7 +173,7 @@ def review_queue(course: dict, attempts: list[dict], progress: dict, now: dateti
         else:
             state = {}
             for record in history:
-                rating = "good" if record["result"] == "校验通过" else "again"
+                rating = rating_for(record)
                 state = schedule(state, rating, datetime.fromisoformat(record["timestamp"]).timestamp())
             due = datetime.fromtimestamp(state["due_at"])
             if latest["result"] != "校验通过":
@@ -128,7 +186,8 @@ def review_queue(course: dict, attempts: list[dict], progress: dict, now: dateti
             due = at + timedelta(days=1 if marker["action"] == "snooze" else 3)
             reason = "已稍后复习" if marker["action"] == "snooze" else "已手动完成本次复习"
         queue.append({
-            **topic, "due": due.isoformat() if due else None, "due_now": due is None or due <= now,
+            **topic, **recommendation(history, now), "rating": rating_for(latest) if latest else None,
+            "due": due.isoformat() if due else None, "due_now": due is None or due <= now,
             "reason": reason, "total": summary.get(topic_id, {}).get("total", 0),
             "passed": summary.get(topic_id, {}).get("passed", 0), "last_quiz_id": quiz_id,
             "last_attempt_at": latest.get("timestamp"), "priority": priority,

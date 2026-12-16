@@ -32,3 +32,6 @@ chroma_db.bak-*/
 # ── 本机工作产物 ────────────────────────────────────────────────────────
 2019-2020-2A_OS_extracted.txt
 *.bak-*
+
+learning.sqlite3*
+learning-export*/

@@ -55,7 +55,6 @@ class LocalAPITest(unittest.TestCase):
         self.kb = self.server.LocalRAGKnowledgeBase()
         stack.enter_context(patch.object(self.server, "rag_db", self.kb))
         stack.enter_context(patch.object(self.server, "chat_db", {}))
-        stack.enter_context(patch.object(self.server, "learning_db", {}))
         self.http = stack.enter_context(TestClient(self.server.app))
 
     def upload(self, name, contents):
@@ -153,10 +152,12 @@ class ReferenceTests(LocalAPITest):
             doc = self.upload("notes.docx", stream.getvalue())["document"]
         with patch.object(self.server.httpx, "post") as model:
             answer = json.dumps({"quiz": "Explain pointers.", "keywords": ["nodes"]})
-            model.return_value.json.return_value = {"choices": [{"message": {"content": answer}}]}
+            support = json.dumps({"supported": True, "citations": [{"index": 0, "quote": "Linked list"}]})
+            model.side_effect = [SimpleNamespace(raise_for_status=lambda: None, json=lambda text=text: {"choices": [{"message": {"content": text}}]})
+                                 for text in (answer, support, answer)]
             found = self.http.post("/quiz", json={"question": "pointers", "source": "notes.docx"}).json()
             self.assertEqual(found["status"], "success")
-            self.assertIn("Linked list", model.call_args.kwargs["json"]["messages"][0]["content"])
+            self.assertIn("Linked list", model.call_args_list[0].kwargs["json"]["messages"][0]["content"])
             self.assertEqual(found["references"][0]["doc_id"], doc["doc_id"])
             self.assertIsNone(found["references"][0]["page"])
             missing = self.http.post("/quiz", json={"question": "pointers", "source": "absent.pdf"}).json()

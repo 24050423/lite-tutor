@@ -8,3 +8,7 @@ Source: [HKUDS/DeepTutor at `1284116f`](https://github.com/HKUDS/DeepTutor/tree/
 - `services/practice/scheduler.py` is copied unchanged. Lite-Tutor replays existing course attempts through it and applies the user’s manual completion or snooze separately.
 
 Absolute package imports in the copied modules point at `vendor.deeptutor`. The snapshot contains only the modules and entry points used by the adapter. DeepTutor's application server, agent runtime, visual grading transport, and SQLite storage are outside this integration. The upstream BM25 tests in `tests/upstream/` change the package import to the vendored path.
+
+Lite-Tutor extracts the verification loop of bind_questions into verify_contracts with an injected request callable. The original caller uses the upstream transport. Lite-Tutor supplies indexed text snapshots and uses the upstream contract, quote checks, retry, stem comparison and coarse error classifier without loading the DeepTutor lesson store.
+
+Stage 7 copies learning/mastery.py and services/practice/answers.py unchanged from the same pinned revision. Lite-Tutor maps rubric scores and difficulty to partial credit, applies time decay, and validates submitted option labels before check_answer. Stage 8 adapts the connection pattern from services/practice/storage.py for the Lite-Tutor schema. The upstream notebook schema is not required.

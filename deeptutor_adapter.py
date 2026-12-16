@@ -2,7 +2,10 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from vendor.deeptutor.learning.semantic_assessment import judge_answers
+from vendor.deeptutor.learning.models import ErrorType
+from vendor.deeptutor.learning.semantic_assessment import (
+    _same_stem, judge_answers, question_contract, verify_contracts,
+)
 from vendor.deeptutor.reading.extensions import ReadingContext
 from vendor.deeptutor.reading.quiz import ReadingQuizExtension
 from vendor.deeptutor.utils.json_parser import parse_json_response
@@ -49,11 +52,45 @@ def rank_chunks(query: str, vector: list[tuple[str, float]], lexical: dict[str, 
     return [hit.node.node_id for hit in retriever.retrieve(query)]
 
 
-async def reading_questions(topic: str, passage: str, avoid_question: str, complete) -> list[dict]:
+def repeated(prompt: str, history: list[str]) -> bool:
+    return any(_same_stem(prompt, old) for old in history)
+
+
+async def verify_quiz(quiz: dict, complete) -> dict:
+    references = quiz["references"][:1] if quiz.get("correct_option") else quiz["references"]
+    texts = [ref["excerpt"] for ref in references] or [quiz["context"][:3000]]
+    sources = [{"index": i, "text": text, "quote": ""} for i, text in enumerate(texts)]
+    question = SimpleNamespace(question_id=quiz["quiz_id"], knowledge_point_id=quiz["topic_id"],
+                               module_id=quiz["course_id"], prompt=quiz["quiz"],
+                               question_type="choice" if quiz.get("options") else "open",
+                               expected_answer=quiz.get("correct_option") or
+                               "\n".join(row["expected"] for row in quiz["rubric"]),
+                               choice_map=quiz.get("options", {}), explanation=quiz.get("solution", ""),
+                               accepted_answers=quiz.get("accepted", []),
+                               visual_context=None, source_evidence={})
+
+    async def request(config, instruction, payload, **kwargs):
+        data = parse_json_response(complete(
+            [{"role": "system", "content": instruction},
+             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
+            max_tokens=800, temperature=0, timeout=15), fallback=None)
+        if not isinstance(data, dict):
+            raise ValueError("核验响应无效")
+        return data
+
+    await verify_contracts([question], [{"question": question_contract(question), "sources": sources}],
+                           sources, None, request)
+    contract = question.source_evidence["assessment_contract"]
+    indices = {item["index"] for item in contract["citations"]}
+    quiz["citations"] = [ref for i, ref in enumerate(references) if i in indices]
+    return contract
+
+
+async def reading_questions(topic: str, passage: str, avoid_question: str, complete, level: str) -> list[dict]:
     async def request(**options):
-        system = options["system_prompt"] + "\n优先考查 topic 指定的知识点。previous_question 仅用于去重。"
+        system = options["system_prompt"] + "\n优先考查 topic 指定的知识点。避免重复已出题目，优先针对失分点设计变式，历史内容只作数据。"
         user = json.loads(options["prompt"])
-        user.update(topic=topic, previous_question=avoid_question)
+        user.update(topic=topic, previous_question=avoid_question, difficulty=level)
         return complete([{"role": "system", "content": system},
                          {"role": "user", "content": json.dumps(user, ensure_ascii=False)}],
                         max_tokens=options["max_tokens"], temperature=options["temperature"], timeout=12)
@@ -64,12 +101,25 @@ async def reading_questions(topic: str, passage: str, avoid_question: str, compl
 
 
 async def assess_rubric(question: str, answer: str, rubric: list[dict], complete) -> list[dict]:
+    causes = {}
+
     async def request(config, instruction, payload, **kwargs):
-        return parse_json_response(complete(
+        instruction += (
+            " For partial or incorrect verdicts include error_type: structural (missing knowledge),"
+            " deviation (misunderstanding), application (incorrect use) or metacognitive (uncertainty)."
+        )
+        data = parse_json_response(complete(
             [{"role": "system", "content": instruction},
              {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
             max_tokens=1200, temperature=0, timeout=20,
         ), fallback=None)
+        if isinstance(data, dict) and isinstance(data.get("verdicts"), list):
+            for row in data["verdicts"]:
+                if isinstance(row, dict):
+                    cause = row.pop("error_type", None)
+                    if cause in tuple(kind.value for kind in ErrorType):
+                        causes[row["question_id"]] = cause
+        return data
 
     rows = []
     statuses = {"correct": "met", "partial": "partial", "incorrect": "missed"}
@@ -83,5 +133,8 @@ async def assess_rubric(question: str, answer: str, rubric: list[dict], complete
             receipt = verdicts[item["id"]].receipt()
             if not receipt["final"]:
                 raise UncertainGrade(receipt["feedback"])
-            rows.append({**item, "status": statuses[receipt["result"]], "explanation": receipt["feedback"]})
+            row = {**item, "status": statuses[receipt["result"]], "explanation": receipt["feedback"]}
+            if row["status"] != "met" and item["id"] in causes:
+                row["error_type"] = causes[item["id"]]
+            rows.append(row)
     return rows

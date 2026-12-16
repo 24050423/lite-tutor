@@ -164,10 +164,10 @@ class EdgeQuizTool:
         headers = {"Content-Type": "application/json"}
         payload = {"question": question, "context": context, "n_results": n_results}
         try:
-            response = requests.post(self.api_url, headers=headers, json=payload, timeout=10)
+            response = requests.post(self.api_url, headers=headers, json=payload, timeout=90)
             if response.status_code == 200:
                 data = response.json()
-                return f"Tool Execution Status: {data.get('status')}. Quiz: {data.get('quiz')}"
+                return json.dumps(data, ensure_ascii=False)
             return f"Tool Execution Failed with status code: {response.status_code}"
         except Exception as e:
             return f"Tool Execution Error (Edge node might be offline): {str(e)}"
@@ -177,7 +177,7 @@ class EdgeGradeTool:
         self.api_url = f"{cpolar_url.rstrip('/')}/grade"
         self.name = "edge_answer_grader"
         self.description = (
-            "Grade a learner's answer against expected keywords for quick validation. "
+            "Grade the learner's actual answer to the latest generated quiz. "
             "Use this to confirm understanding in the learning loop."
         )
 
@@ -194,34 +194,25 @@ class EdgeGradeTool:
                             "type": "string",
                             "description": "The learner's answer to be evaluated."
                         },
-                        "keywords": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": "Expected keywords that should appear in the answer."
-                        },
-                        "min_hit": {
-                            "type": "integer",
-                            "description": "Minimum number of keyword hits required to pass."
+                        "quiz_id": {
+                            "type": "string",
+                            "description": "Use the quiz_id returned by edge_quiz_generator."
                         }
                     },
-                    "required": ["answer"],
+                    "required": ["answer", "quiz_id"],
                     "additionalProperties": False
                 }
             }
         }
 
-    def execute(self, answer: str, keywords: List[str] = None, min_hit: int = 1) -> str:
+    def execute(self, answer: str, quiz_id: str) -> str:
         headers = {"Content-Type": "application/json"}
-        payload = {
-            "answer": answer,
-            "keywords": keywords or [],
-            "min_hit": min_hit
-        }
+        payload = {"answer": answer, "quiz_id": quiz_id}
         try:
-            response = requests.post(self.api_url, headers=headers, json=payload, timeout=10)
+            response = requests.post(self.api_url, headers=headers, json=payload, timeout=90)
             if response.status_code == 200:
                 data = response.json()
-                return f"Tool Execution Status: {data.get('status')}. Result: {data.get('result')}"
+                return json.dumps(data, ensure_ascii=False)
             return f"Tool Execution Failed with status code: {response.status_code}"
         except Exception as e:
             return f"Tool Execution Error (Edge node might be offline): {str(e)}"

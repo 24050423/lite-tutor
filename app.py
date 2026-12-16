@@ -399,7 +399,7 @@ def _study_post(base_url: str, path: str, payload: dict, timeout: int = 30) -> d
     try:
         response = requests.post(f"{base_url.rstrip('/')}{path}", json=payload, timeout=timeout)
         data = response.json()
-        if data.get("status") == "success":
+        if data.get("status") in {"success", "pending"}:
             return data
         return {"status": "error", "message": data.get("message") or "请求内容无效"}
     except requests.Timeout:
@@ -434,6 +434,12 @@ def _render_grade(record: dict) -> None:
         st.markdown(f"**{labels[item['status']]} · {item['keyword']}**")
         st.write(f"评分要点 · {item['expected']}")
         st.write(item["explanation"])
+        if item.get("error_type"):
+            causes = {"structural": "知识缺漏", "deviation": "理解偏差",
+                      "application": "应用错误", "metacognitive": "理解不确定"}
+            st.caption("可能的失分原因 · " + causes[item["error_type"]])
+    for quote_text in record.get("evidence", []):
+        st.write("原文依据", quote_text)
     if not record.get("items"):
         hits = record.get("hits", record.get("matched_keywords", []))
         if hits:
@@ -476,9 +482,6 @@ if "system_prompt" not in st.session_state:
 if "session_id" not in st.session_state:
     # 地址栏带着 sid 就沿用（刷新不掉会话），否则开一个新的
     st.session_state.session_id = _url_session_id() or str(uuid.uuid4())[:8]
-
-if "current_question" not in st.session_state:
-    st.session_state.current_question = ""
 
 if "delete_mode" not in st.session_state:
     st.session_state.delete_mode = False       # 侧边栏「删除」是个模式开关
@@ -586,6 +589,7 @@ with st.sidebar:
         # 切走后旧的题目状态不该跟过来
         st.session_state.pop("active_practice", None)
         st.session_state.pop("practice_grade", None)
+        st.session_state.pop("chat_quiz_id", None)
         st.query_params["sid"] = sid
 
     # 地址栏是权威来源：刷新页面、或直接在地址栏改 sid，都以它为准
@@ -752,7 +756,13 @@ with tab1:
         try:
             resp = requests.get(f"{base_url.rstrip('/')}/tools", timeout=8)
             if resp.ok:
-                return resp.json().get("tools", [])
+                tools = resp.json().get("tools", [])
+                # 聊天端从本轮输入和会话绑定中取值，模型无需重述答案或猜测题号。
+                for tool in tools:
+                    if tool["function"]["name"] == "edge_answer_grader":
+                        tool["function"]["parameters"] = {"type": "object", "properties": {},
+                                                          "additionalProperties": False}
+                return tools
         except Exception:
             return []
         return []
@@ -780,19 +790,16 @@ with tab1:
                     "n_results": arguments.get("n_results", 4),
                     "source": source,
                 }
-                resp = requests.post(f"{base_url.rstrip('/')}/quiz", json=payload, timeout=20)
-                if resp.ok:
-                    return json.dumps(resp.json(), ensure_ascii=False)
-                return f"Tool execution failed: HTTP {resp.status_code}"
+                result = _study_post(base_url, "/quiz", payload, timeout=90)
+                st.session_state.chat_quiz_id = result.get("quiz_id")
+                return json.dumps(result, ensure_ascii=False)
             if name == "edge_answer_grader":
-                payload = {
-                    "answer": arguments.get("answer", ""),
-                    "keywords": arguments.get("keywords", []),
-                    "min_hit": arguments.get("min_hit", 1),
-                    "session_id": st.session_state.session_id,
-                    "question": st.session_state.current_question
-                }
-                resp = requests.post(f"{base_url.rstrip('/')}/grade", json=payload, timeout=20)
+                quiz_id = st.session_state.get("chat_quiz_id")
+                if not quiz_id or quiz_id != turn_quiz_id:
+                    return "当前会话没有待答题目，请先生成题目。"
+                payload = {"answer": prompt, "quiz_id": quiz_id,
+                           "session_id": st.session_state.session_id}
+                resp = requests.post(f"{base_url.rstrip('/')}/grade", json=payload, timeout=50)
                 if resp.ok:
                     return json.dumps(resp.json(), ensure_ascii=False)
                 return f"Tool execution failed: HTTP {resp.status_code}"
@@ -801,7 +808,7 @@ with tab1:
             return f"Tool execution error: {e}"
 
     if prompt := st.chat_input("向极客导师提问..."):
-        st.session_state.current_question = prompt
+        turn_quiz_id = st.session_state.get("chat_quiz_id")
         user_content = prompt
         display_text = prompt
 
@@ -962,10 +969,9 @@ with tab2:
         pending = quiz_request
     if pending is not None:
         with st.spinner("正在准备题目…"):
-            result = _study_post(edge_url, "/quiz", {"n_results": 4, "question_type": "auto", **pending}, timeout=55)
+            result = _study_post(edge_url, "/quiz", {"n_results": 4, "question_type": "auto", **pending}, timeout=90)
         if result["status"] == "success":
             st.session_state.active_practice = result
-            st.session_state.current_question = result.get("topic") or pending.get("question", "")
             st.session_state.pop("practice_grade", None)
         else:
             st.error(result["message"])
@@ -1008,16 +1014,15 @@ with tab2:
                 if not answer.strip():
                     st.warning("请先填写答案。")
                 else:
-                    payload = {"answer": answer.strip(), "session_id": st.session_state.session_id}
-                    if quiz.get("quiz_id"):
-                        payload["quiz_id"] = quiz["quiz_id"]
-                    else:
-                        payload.update(question=quiz["quiz"], keywords=quiz.get("keywords", []))
+                    payload = {"answer": answer.strip(), "session_id": st.session_state.session_id,
+                               "quiz_id": quiz.get("quiz_id")}
                     with st.spinner("正在逐项评分…"):
-                        result = _study_post(edge_url, "/grade", payload)
+                        result = _study_post(edge_url, "/grade", payload, timeout=50)
                     if result["status"] == "success":
                         st.session_state.practice_grade = result
                         st.rerun()
+                    elif result["status"] == "pending":
+                        st.warning(result["message"] + " 可在错题本重试。")
                     else:
                         st.error(result["message"])
         else:
@@ -1075,7 +1080,23 @@ with tab3:
 # ==================== Tab4：错题本 ====================
 with tab4:
     st.subheader("❌ 错题本")
-    wrong = [record for record in reversed(records) if record.get("result") != "校验通过"]
+    for item in (stats or {}).get("pending", []):
+        st.write("待评分", item["question"], item["answer"])
+        answer = item["answer"]
+        if item.get("clarify"):
+            answer = st.text_area("补充回答", value=answer, key=f"clarify_{item['quiz_id']}", max_chars=12000)
+        if st.button("重试评分", key=f"regrade_{item['quiz_id']}"):
+            payload = {"session_id": item["session_id"], "quiz_id": item["quiz_id"], "answer": answer}
+            result = _study_post(edge_url, "/grade", payload, timeout=50)
+            if result["status"] == "success":
+                if (st.session_state.get("active_practice") or {}).get("quiz_id") == item["quiz_id"]:
+                    st.session_state.practice_grade = result
+                st.rerun()
+            else:
+                st.warning(result["message"])
+    wrong = list(reversed((stats or {}).get("mistakes", [])))
+    if not st.checkbox("显示已掌握的错题"):
+        wrong = [item for item in wrong if item["progress"] != "已掌握"]
     if stats is None:
         st.info("暂时无法读取错题。")
     elif not wrong:
@@ -1086,13 +1107,16 @@ with tab4:
         with st.expander(f"{number}. {topic} · {question[:50] or '未记录题目'}"):
             st.write(question)
             st.caption((record.get("timestamp") or "")[:19].replace("T", " "))
+            st.caption(record["progress"])
+            for label, option in record.get("options", {}).items():
+                st.write(f"{label}. {option}")
             st.write("你的回答")
             st.write(record.get("answer", ""))
             _render_grade(record)
             _render_citations(record.get("citations") or [], edge_url, documents)
             if (record.get("quiz_id") or question) and st.button("🔁 同知识点重练", key=f"retry_{number}"):
                 if record.get("quiz_id"):
-                    payload = {"retry_quiz_id": record["quiz_id"]}
+                    payload = {"retry_quiz_id": record.get("last_quiz_id") or record["quiz_id"]}
                 else:
                     payload = {"question": (record.get("topic") or question)[:1000],
                                "avoid_question": question[:2000], "source": record.get("source")}

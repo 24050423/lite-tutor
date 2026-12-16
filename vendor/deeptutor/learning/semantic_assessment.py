@@ -367,6 +367,11 @@ async def bind_questions(store, progress, questions, config=None):
         located.extend(evidence.get("sources", []))
     if not items:
         return
+    await verify_contracts(questions, items, located, config, _request)
+
+
+async def verify_contracts(questions, items, located, config, request):
+    """Lite-Tutor extraction of the upstream verifier for text-only sources."""
     schema = (
         '{"supported":true/false,"citations":[{"index":0,"quote":"exact supporting text"}],'
         '"provenance":"original|adapted"}'
@@ -378,7 +383,7 @@ async def bind_questions(store, progress, questions, config=None):
             if attempt
             else ""
         )
-        data = await _request(
+        data = await request(
             config,
             correction
             + "Verify that supplied sources support each exact question AND answer key/rubric. Partial lesson coverage "

@@ -19,7 +19,16 @@ RUBRIC = [
 
 def model_reply(value):
     body = {"choices": [{"message": {"content": json.dumps(value)}}]}
-    return SimpleNamespace(json=lambda: body)
+    return SimpleNamespace(json=lambda: body, raise_for_status=lambda: None)
+
+
+def verified(quote):
+    return model_reply({"supported": True, "citations": [{"index": 0, "quote": quote}]})
+
+
+def verdict(result):
+    return model_reply({"verdicts": [{"question_id": key, "result": result,
+                                      "confidence": 0.95, "feedback": "checked"} for key in ("r1", "r2")]})
 
 
 class StudyTests(LocalAPITest):
@@ -49,7 +58,8 @@ class StudyTests(LocalAPITest):
             for number in (1, 2, 3)
         ]}
         options = {"question": "stack", "source": "cards.pdf", "question_type": "auto"}
-        with patch.object(self.server.httpx, "post", return_value=model_reply(response)):
+        with patch.object(self.server.httpx, "post", side_effect=[
+                model_reply(response), verified("newest call"), model_reply(response), verified("newest call")]):
             first = self.quiz(**options)
             variant = self.quiz(retry_quiz_id=first["quiz_id"], question_type="auto")
         self.assertEqual(first["generation_method"], "deeptutor_reading")
@@ -65,7 +75,7 @@ class StudyTests(LocalAPITest):
         for item in response["questions"]:
             item["evidence"] = "this phrase does not occur in the published source"
         written = {"quiz": "Explain what a stack does.", "rubric": RUBRIC}
-        with patch.object(self.server.httpx, "post", side_effect=[model_reply(response), model_reply(written)]):
+        with patch.object(self.server.httpx, "post", side_effect=[model_reply(response), model_reply(written), verified("newest call")]):
             fallback = self.quiz(**options)
         self.assertNotIn("options", fallback)
         self.assertEqual(fallback["generation_method"], "model")
@@ -93,22 +103,24 @@ class StudyTests(LocalAPITest):
         self.assertEqual(forbidden["status"], "error")
 
         generated = {"quiz": "Explain call stack entries.", "rubric": RUBRIC, "reference_numbers": [1, 999, True]}
-        with patch.object(self.server.httpx, "post", return_value=model_reply(generated)):
+        with patch.object(self.server.httpx, "post", side_effect=[
+                model_reply(generated), verified("stack and call frames"),
+                model_reply({**generated, "quiz": "Give a call frame example."}), verified("stack and call frames")]):
             first = self.quiz(**options)
             self.assertEqual({ref["source"] for ref in first["references"]}, {"a.pdf", "b.pdf"})
             self.assertEqual([ref["number"] for ref in first["citations"]], [1])
-            # A model that repeats the old question triggers a local alternative.
             variant = self.quiz(retry_quiz_id=first["quiz_id"])
         self.assertEqual(variant["retry_of"], first["quiz_id"])
         self.assertEqual(variant["topic_id"], topic["id"])
         self.assertNotEqual(variant["quiz"], first["quiz"])
-        self.assertEqual(variant["generation_method"], "template")
+        self.assertEqual(variant["generation_method"], "model")
 
-        partial = {"verdicts": [{"question_id": "r2", "result": "incorrect", "confidence": 0.95, "feedback": "No call state."},
+        partial = {"verdicts": [{"question_id": "r2", "result": "incorrect", "confidence": 0.95, "feedback": "No call state.", "error_type": "deviation"},
                                 {"question_id": "r1", "result": "partial", "confidence": 0.95, "feedback": "Order unspecified."}]}
         with patch.object(self.server.httpx, "post", return_value=model_reply(partial)):
             score = self.grade(first, "Entries are removed")
         self.assertEqual(score["score"], 25)
+        self.assertEqual(score["error_type"], "deviation")
         self.assertEqual([item["status"] for item in score["items"]], ["partial", "missed"])
         self.assertEqual(score["grading_method"], "semantic")
         report = self.http.get("/learning_stats", params={"course_id": course["id"]}).json()
@@ -119,19 +131,105 @@ class StudyTests(LocalAPITest):
     def test_keyword_timeout_and_duplicate_submission(self):
         with patch.object(self.server.httpx, "post", return_value=model_reply({"quiz": "Explain stack.", "rubric": RUBRIC})):
             quiz = self.quiz(question="stack")
-        with patch.object(self.server.httpx, "post", side_effect=self.server.httpx.ReadTimeout("simulated")), \
+        answer = "A stack is not used for recursion."
+        payload = {"quiz_id": quiz["quiz_id"], "answer": answer, "session_id": "session"}
+        with patch.object(self.server.httpx, "post", side_effect=self.server.httpx.ReadTimeout("simulated")):
+            self.assertEqual(self.http.post("/grade", json=payload).json()["status"], "pending")
+        self.assertNotIn("rubric", quiz)
+        self.assertNotIn("keywords", quiz)
+        stats = self.http.get("/learning_stats?session_id=session").json()
+        self.assertEqual(stats["pending"][0]["answer"], answer)
+        self.assertEqual(stats["records"], [])
+        self.assertEqual(stats["mistakes"], [])
+        with patch.object(self.server.httpx, "post", return_value=verdict("incorrect")), \
              ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(lambda _: self.grade(quiz, "STACK but not call state"), range(2)))
+            results = list(pool.map(lambda _: self.grade(quiz, answer), range(2)))
         self.assertEqual(sorted(item["duplicate"] for item in results), [False, True])
-        self.assertTrue(all(item["score"] == 50 and item["grading_method"] == "keyword" for item in results))
+        self.assertTrue(all(item["score"] == 0 for item in results))
+        self.assertEqual(len(self.server.store.attempts(session="session")), 1)
+        self.assertFalse(self.server.store.attempts(session="session")[0].get("pending"))
 
-        with patch.object(self.server, "learning_db", self.server._load_learning_db()), \
-             patch.object(self.server.httpx, "post") as model:
-            duplicate = self.grade(quiz, "different answer", "another-session")
-            model.assert_not_called()
-            self.assertTrue(duplicate["duplicate"])
-            self.assertEqual(duplicate["answer"], "STACK but not call state")
-            self.assertEqual(len(self.server.learning_db["session"]), 1)
+    def test_verified_source_history_and_conflicting_key(self):
+        source = "The stack removes the newest item first."
+        cards = [{"prompt": f"Which item does a stack remove first in case {i}?",
+                  "choices": ["Newest item", "Oldest item", "Largest item", "Smallest item"],
+                  "correct_choice_index": 1, "evidence": "removes the newest item first"} for i in range(3)]
+        args = {"question": "stack", "context": source, "question_type": "auto"}
+        with patch.object(self.server.httpx, "post", side_effect=[
+                model_reply({"questions": cards}), model_reply({"supported": False})]):
+            self.assertEqual(self.http.post("/quiz", json=args).json()["status"], "error")
+        for card in cards:
+            card["correct_choice_index"] = 0
+        with patch.object(self.server.httpx, "post", side_effect=[
+                model_reply({"questions": cards}), verified("newest item")] * 3):
+            first = self.quiz(**args)
+            self.grade(first, "B")
+            second = self.quiz(retry_quiz_id=first["quiz_id"])
+            third = self.quiz(retry_quiz_id=second["quiz_id"])
+            self.assertEqual(len({first["quiz"], second["quiz"], third["quiz"]}), 3)
+            self.assertEqual(third["context"], source)
+        self.grade(second, "A")
+        wrong = self.http.get("/learning_stats?session_id=session").json()["mistakes"][0]
+        self.assertEqual(wrong["options"]["B"], "Oldest item")
+        self.assertEqual(wrong["progress"], "初步掌握")
+        self.assertEqual(wrong["evidence"], ["newest item"])
+        self.assertFalse(self.server.repeated("x > 0", ["x < 0"]))
+
+    def test_tutor_bound_question_and_preview(self):
+        def tutor(text):
+            return self.http.post("/tutor", json={"session_id": "session", "user_input": text}).json()
+        tutor("stack")
+        tutor("help")
+        with patch.object(self.server.httpx, "post", side_effect=[
+                model_reply({"quiz": "Explain stack order.", "rubric": RUBRIC}), verdict("correct")]):
+            q = tutor("continue")
+            result = tutor("Newest first")
+        self.assertEqual(q["quiz_id"], result["quiz_id"])
+        self.assertEqual(self.server.store.attempts(session="session")[0]["question"], q["quiz"])
+        self.assertEqual(tutor("queue")["stage"], "diagnose")
+        preview = self.http.post("/grade", json={"answer": "stack", "keywords": ["stack", "call"],
+                                                "min_hit": 2}).json()
+        self.assertFalse(preview["min_hit_met"])
+        self.assertEqual(self.server.store.attempts(session="default"), [])
+
+    def test_quote_retry_rejects_unverifiable_quiz(self):
+        question = model_reply({"quiz": "Explain the stack.", "rubric": RUBRIC})
+        with patch.object(self.server.httpx, "post", side_effect=[
+                question, verified("absent"), verified("not in passage")]) as model:
+            result = self.http.post("/quiz", json={"question": "stack", "context": "Stack uses LIFO."}).json()
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(model.call_count, 3)
+        with self.server.store.connect() as db:
+            self.assertEqual(self.server.store.objects(db, "quizzes"), {})
+
+    def test_pending_course_retry_and_clarification(self):
+        course = self.create_course("Course")
+        path = f"/courses/{course['id']}/review"
+        tasks = self.http.get(path).json()["tasks"]
+        with patch.object(self.server.httpx, "post", return_value=model_reply({"quiz": "Stack order?", "rubric": RUBRIC})):
+            quiz = self.quiz(course_id=course["id"], topic_id=course["topics"][0]["id"])
+        payload = {"quiz_id": quiz["quiz_id"], "answer": "stack recursion", "session_id": "session"}
+        with patch.object(self.server.httpx, "post", return_value=model_reply({"verdicts": []})):
+            self.assertEqual(self.http.post("/grade", json=payload).json()["status"], "pending")
+        self.assertEqual(self.http.get(path).json()["tasks"], tasks)
+        self.assertEqual(self.http.post("/grade", json={**payload, "answer": "changed"}).json()["status"], "error")
+        low = model_reply({"verdicts": [{"question_id": key, "result": "ungraded", "confidence": 0.2,
+                                        "feedback": "clarify"} for key in ("r1", "r2")]})
+        with patch.object(self.server.httpx, "post", return_value=low):
+            self.assertEqual(self.http.post("/grade", json=payload).json()["status"], "error")
+        with patch.object(self.server.httpx, "post", return_value=verdict("correct")):
+            self.assertEqual(self.grade(quiz, "Last in first out, each call stores state.")["score"], 100)
+        report = self.http.get("/learning_stats", params={"course_id": course["id"]}).json()
+        self.assertEqual(report["pending"], [])
+        self.assertEqual(len(report["records"]), 1)
+
+    def test_spaced_mistake_progress(self):
+        from study import mistakes
+        records = [{"quiz_id": str(i), "chain_id": "0", "timestamp": f"2026-01-0{day}T12:00:00",
+                    "result": "校验通过" if passed else "校验未通过"}
+                   for i, (day, passed) in enumerate([(1, False), (1, True), (2, True), (4, True), (5, False)])]
+        self.assertEqual([mistakes(records[:n])[0]["progress"] for n in range(1, 6)],
+                         ["待复习", "初步掌握", "初步掌握", "已掌握", "待复习"])
 
     def test_review_state_and_legacy_after_reload(self):
         course = self.create_course("Operating systems")
@@ -144,7 +242,7 @@ class StudyTests(LocalAPITest):
         with patch.object(self.server.httpx, "post", return_value=model_reply(answer)):
             first = self.quiz(course_id=course["id"], topic_id=primary["id"])
             self.assertEqual(first["source_type"], "general")
-        with patch.object(self.server.httpx, "post", return_value=model_reply({"items": []})):
+        with patch.object(self.server.httpx, "post", return_value=verdict("incorrect")):
             self.assertEqual(self.grade(first, "unrelated")["score"], 0)
         tasks = self.http.get(path).json()["tasks"]
         self.assertEqual(tasks[0]["reason"], "上次练习未通过，安排短间隔复习")
@@ -167,15 +265,15 @@ class StudyTests(LocalAPITest):
         self.assertEqual(natural["reason"], "上次练习通过，间隔 3 天复习")
         self.assertEqual(self.http.post(path, json={"topic_id": primary["id"], "action": "done"}).json()["status"], "success")
         legacy = {"question": "Legacy question", "result": "校验未通过", "keywords": ["old"], "hits": []}
-        self.server._save_learning_db({**self.server.learning_db, "legacy-session": [legacy]})
-        with patch.object(self.server, "learning_db", self.server._load_learning_db()):
-            tasks = {item["id"]: item for item in self.http.get(path).json()["tasks"]}
-            self.assertEqual(tasks[primary["id"]]["reason"], "已手动完成本次复习")
-            self.assertEqual(tasks[primary["id"]]["total"], 2)
-            self.assertEqual(tasks[primary["id"]]["passed"], 1)
-            report = self.http.get("/learning_stats", params={"session_id": "legacy-session"}).json()
-            self.assertEqual(report["records"], [legacy])
-            self.assertEqual(report["topics"], [])
+        with self.server.store.connect(write=True) as db:
+            self.server.store._insert(db, "legacy-session", legacy)
+        tasks = {item["id"]: item for item in self.http.get(path).json()["tasks"]}
+        self.assertEqual(tasks[primary["id"]]["reason"], "已手动完成本次复习")
+        self.assertEqual(tasks[primary["id"]]["total"], 2)
+        self.assertEqual(tasks[primary["id"]]["passed"], 1)
+        report = self.http.get("/learning_stats", params={"session_id": "legacy-session"}).json()
+        self.assertEqual(report["records"], [legacy])
+        self.assertEqual(report["topics"], [])
 
     def test_review_ui_enters_quiz_and_wrong_answer_retries(self):
         from streamlit.testing.v1 import AppTest
@@ -194,7 +292,7 @@ class StudyTests(LocalAPITest):
         path = shutil.copyfile(APP_PATH, Path.cwd() / "app.py")
         Path("local_secrets.py").write_text('DEEPSEEK_API_KEY = ""\n', encoding="utf-8")
         responses = [model_reply({"quiz": "What happens first?", "rubric": RUBRIC}),
-                     model_reply({"items": []}),
+                     verdict("incorrect"),
                      model_reply({"quiz": "How does the newest call return?", "rubric": RUBRIC})]
         with patch.object(requests, "get", side_effect=get), patch.object(requests, "post", side_effect=post), \
              patch.object(self.server.httpx, "post", side_effect=responses):
