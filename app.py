@@ -1230,7 +1230,7 @@ with tab5:
 with tab6:
     st.subheader("资料库")
     st.caption("支持 PDF / Word / PPT。导入后会自动转成 PDF，点「查看」就能在页面里直接翻阅，"
-               "同时正文会进入知识库供出题和问答引用。")
+               "同时正文会进入知识库供出题和问答引用。导入时请选择资料类别，资料会按类别分组展示。")
 
     def _fmt_size(n: int) -> str:
         if not n:
@@ -1247,6 +1247,37 @@ with tab6:
 
     # 列表数据用顶部那个全局的 _fetch_documents(edge_url)，这里不再重复实现
 
+    if "doc_category_after_import" in st.session_state:
+        st.session_state["doc_upload_category"] = st.session_state.pop("doc_category_after_import")
+        st.session_state["doc_new_category"] = ""
+
+    existing_categories = sorted(
+        {doc.get("category") for doc in (documents or [])
+         if doc.get("category") and doc.get("category") != "未分类"},
+        key=str.casefold,
+    )
+    new_category_option = "＋ 新建类别…"
+    category_col, new_col = st.columns([2, 2], vertical_alignment="bottom")
+    with category_col:
+        selected_category = st.selectbox(
+            "导入到类别",
+            [*existing_categories, new_category_option],
+            index=None,
+            placeholder="请选择已有类别，或新建类别",
+            key="doc_upload_category",
+        )
+    with new_col:
+        if selected_category == new_category_option:
+            new_category = st.text_input(
+                "新类别名称",
+                max_chars=60,
+                placeholder="例如：计算机基础",
+                key="doc_new_category",
+            )
+        else:
+            new_category = ""
+            st.caption("没有合适的类别？选择「新建类别…」后填写名称。")
+
     # ---- 上传 ----
     up_col, btn_col = st.columns([3, 1], vertical_alignment="bottom")
     with up_col:
@@ -1261,16 +1292,28 @@ with tab6:
                                    disabled=uploaded is None, key="btn_import_doc")
 
     if import_clicked and uploaded is not None:
+        target_category = ""
+        if selected_category == new_category_option:
+            target_category = " ".join((new_category or "").split())
+        elif selected_category:
+            target_category = selected_category
+        if not target_category:
+            st.session_state["doc_flash"] = (
+                "error", "请先选择要导入的类别；如果没有合适类别，请选择「新建类别…」并填写名称。")
+            st.rerun()
         with st.spinner("正在解析并加入知识库…… Word / PPT 首次导入要调起 Office 转换，可能等半分钟"):
             try:
                 resp = requests.post(
                     f"{edge_url.rstrip('/')}/upload_doc",
                     files={"file": (uploaded.name, uploaded.getvalue())},
+                    data={"category": target_category},
                     timeout=300,
                 )
                 data = resp.json() if resp.content else {}
                 if resp.ok and data.get("status") == "success":
                     st.session_state["doc_flash"] = ("success", "" + data.get("message", "导入成功"))
+                    st.session_state["doc_category_after_import"] = data.get(
+                        "document", {}).get("category", target_category)
                 else:
                     st.session_state["doc_flash"] = ("error", "导入失败：" + data.get("message", f"HTTP {resp.status_code}"))
             except Exception as e:
@@ -1291,52 +1334,64 @@ with tab6:
     viewing = st.session_state.get("viewing_doc")
 
     if documents:
-        st.markdown(f"共 **{len(documents)}** 份资料")
+        grouped = {}
         for doc in documents:
-            doc_id = doc.get("doc_id") or ""
-            name = doc.get("name", "未命名")
-            is_viewing = bool(doc_id) and doc_id == viewing
+            category = " ".join(str(doc.get("category") or "").split()) or "未分类"
+            grouped.setdefault(category, []).append(doc)
+        group_order = sorted(grouped, key=lambda item: (item == "未分类", item.casefold()))
+        category_count = sum(name != "未分类" for name in group_order)
+        summary = f"共 **{len(documents)}** 份资料"
+        if category_count:
+            summary += f"，分布在 **{category_count}** 个类别"
+        st.markdown(summary)
+        for category in group_order:
+            group_docs = grouped[category]
+            with st.expander(f"📁 {category} · {len(group_docs)} 份资料", expanded=True):
+                for doc in group_docs:
+                    doc_id = doc.get("doc_id") or ""
+                    name = doc.get("name", "未命名")
+                    is_viewing = bool(doc_id) and doc_id == viewing
 
-            # 后面三列要给够宽度，不然「查看」会被省略成「…」
-            info, c_view, c_dl, c_del = st.columns([4, 1.4, 1.4, 1.4], vertical_alignment="center")
-            with info:
-                bits = []
-                if doc.get("pages"):
-                    bits.append(f"{doc['pages']} 页")
-                if doc.get("size"):
-                    bits.append(_fmt_size(doc["size"]))
-                if doc.get("uploaded_at"):
-                    bits.append(doc["uploaded_at"][:16].replace("T", " "))
-                bits.append("已在知识库" if doc.get("indexed") else "未入知识库")
-                st.markdown(
-                    f'{_doc_badge(doc)} &nbsp;**{name}**<br>'
-                    f'<span style="font-size:0.85em;opacity:0.75;">{" · ".join(bits)}</span>',
-                    unsafe_allow_html=True,
-                )
-            with c_view:
-                if doc_id and doc.get("previewable"):
-                    if st.button("查看" if not is_viewing else "收起",
-                                 use_container_width=True, key=f"view_{doc_id}"):
-                        st.session_state["viewing_doc"] = None if is_viewing else doc_id
-                        st.rerun()
-                else:
-                    st.button("查看", use_container_width=True, disabled=True,
-                              key=f"view_na_{doc_id or name}",
-                              help=doc.get("preview_note") or "这份资料没有可预览的 PDF")
-            with c_dl:
-                if doc_id:
-                    st.link_button("⬇️ 下载", f"{edge_url.rstrip('/')}/document/{doc_id}/download",
-                                   use_container_width=True)
-                else:
-                    st.button("⬇️ 下载", use_container_width=True, disabled=True,
-                              key=f"dl_na_{name}", help="只有知识库切片，没有原件")
-            with c_del:
-                if st.button("删除", use_container_width=True, key=f"del_doc_{doc_id or name}"):
-                    st.session_state["pending_doc_delete"] = doc_id or f"__source__{name}"
-                    st.rerun()
+                    # 后面三列要给够宽度，不然「查看」会被省略成「…」
+                    info, c_view, c_dl, c_del = st.columns([4, 1.4, 1.4, 1.4], vertical_alignment="center")
+                    with info:
+                        bits = []
+                        if doc.get("pages"):
+                            bits.append(f"{doc['pages']} 页")
+                        if doc.get("size"):
+                            bits.append(_fmt_size(doc["size"]))
+                        if doc.get("uploaded_at"):
+                            bits.append(doc["uploaded_at"][:16].replace("T", " "))
+                        bits.append("已在知识库" if doc.get("indexed") else "未入知识库")
+                        st.markdown(
+                            f'{_doc_badge(doc)} &nbsp;**{name}**<br>'
+                            f'<span style="font-size:0.85em;opacity:0.75;">{" · ".join(bits)}</span>',
+                            unsafe_allow_html=True,
+                        )
+                    with c_view:
+                        if doc_id and doc.get("previewable"):
+                            if st.button("查看" if not is_viewing else "收起",
+                                         use_container_width=True, key=f"view_{doc_id}"):
+                                st.session_state["viewing_doc"] = None if is_viewing else doc_id
+                                st.rerun()
+                        else:
+                            st.button("查看", use_container_width=True, disabled=True,
+                                      key=f"view_na_{doc_id or name}",
+                                      help=doc.get("preview_note") or "这份资料没有可预览的 PDF")
+                    with c_dl:
+                        if doc_id:
+                            st.link_button("⬇️ 下载", f"{edge_url.rstrip('/')}/document/{doc_id}/download",
+                                           use_container_width=True)
+                        else:
+                            st.button("⬇️ 下载", use_container_width=True, disabled=True,
+                                      key=f"dl_na_{name}", help="只有知识库切片，没有原件")
+                    with c_del:
+                        if st.button("删除", use_container_width=True, key=f"del_doc_{doc_id or name}"):
+                            st.session_state["pending_doc_delete"] = doc_id or f"__source__{name}"
+                            st.rerun()
 
-            if not doc.get("indexed") and doc.get("note"):
-                st.caption(f"{doc['note']}")
+                    if not doc.get("indexed") and doc.get("note"):
+                        st.caption(f"{doc['note']}")
 
     # ---- 删除确认 ----
     pending = st.session_state.get("pending_doc_delete")

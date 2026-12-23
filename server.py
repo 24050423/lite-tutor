@@ -4,7 +4,7 @@ import subprocess
 import uuid
 import threading
 from typing import Optional, Dict, Any, List, Literal
-from fastapi import FastAPI, Query, UploadFile, File
+from fastapi import FastAPI, Query, UploadFile, File, Form
 from fastapi.responses import JSONResponse, FileResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 import uvicorn
@@ -928,7 +928,8 @@ async def delete_session(session_id: str):
     }
 
 @app.post("/upload_doc")
-async def upload_doc(file: UploadFile = File(...)):
+async def upload_doc(file: UploadFile = File(...),
+                     category: str = Form(doc_ingest.DEFAULT_CATEGORY)):
     """上传资料（PDF / Word / PPT）：落盘、转 PDF 供在线查看、抽正文入知识库。
 
     转换会调本机 Office，可能是本进程里最慢的一步，所以丢到线程里跑，别卡住事件循环。
@@ -940,7 +941,7 @@ async def upload_doc(file: UploadFile = File(...)):
         contents = await file.read()
         if not contents:
             return {"status": "error", "message": "文件内容为空"}
-        result = await asyncio.to_thread(doc_ingest.ingest, filename, contents, rag_db)
+        result = await asyncio.to_thread(doc_ingest.ingest, filename, contents, rag_db, category)
         if result.get("status") == "success":
             d = result["document"]
             bits = []
@@ -951,6 +952,7 @@ async def upload_doc(file: UploadFile = File(...)):
                 bits.append("已入知识库")
             else:
                 bits.append("未入库（没抽到正文）")
+            bits.append(f"类别「{d.get('category', doc_ingest.DEFAULT_CATEGORY)}」")
             result["message"] = f"《{filename}》导入成功：" + "、".join(bits)
             if not d.get("previewable"):
                 result["message"] += f"；在线查看不可用——{d.get('preview_note')}"

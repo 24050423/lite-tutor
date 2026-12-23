@@ -57,11 +57,67 @@ class LocalAPITest(unittest.TestCase):
         stack.enter_context(patch.object(self.server, "chat_db", {}))
         self.http = stack.enter_context(TestClient(self.server.app))
 
-    def upload(self, name, contents):
-        return self.http.post("/upload_doc", files={"file": (name, contents)}).json()
+    def upload(self, name, contents, category=None):
+        data = {"category": category} if category is not None else None
+        return self.http.post("/upload_doc", files={"file": (name, contents)}, data=data).json()
 
     def search(self, query, **options):
         return self.http.post("/search", json={"query": query, **options}).json()
+
+
+class DocumentCategoryTests(LocalAPITest):
+    def test_upload_categories_create_reuse_and_default(self):
+        first = self.upload("lecture.pdf", pdf_bytes("Computer organization overview."), category="计算机基础")
+        self.assertEqual(first["status"], "success")
+        self.assertEqual(first["document"]["category"], "计算机基础")
+        self.assertIn("类别「计算机基础」", first["message"])
+
+        trimmed = self.upload("lab.pdf", pdf_bytes("Computer organization lab."), category="  计算机基础  ")
+        self.assertEqual(trimmed["document"]["category"], "计算机基础")
+
+        english = self.upload("english.pdf", pdf_bytes("English notes."), category="English")
+        reused = self.upload("english-two.pdf", pdf_bytes("More English notes."), category="english")
+        self.assertEqual(english["document"]["category"], "English")
+        self.assertEqual(reused["document"]["category"], "English")
+
+        default = self.upload("legacy.pdf", pdf_bytes("Legacy upload without a category."))
+        self.assertEqual(default["document"]["category"], "未分类")
+
+        listed = {item["name"]: item for item in self.http.get("/documents").json()["documents"]}
+        self.assertEqual(listed["lecture.pdf"]["category"], "计算机基础")
+        self.assertEqual(listed["lab.pdf"]["category"], "计算机基础")
+        self.assertEqual(listed["english.pdf"]["category"], "English")
+        self.assertEqual(listed["english-two.pdf"]["category"], "English")
+        self.assertEqual(listed["legacy.pdf"]["category"], "未分类")
+
+        too_long = self.upload("bad.pdf", pdf_bytes("Invalid category."), category="类" * 61)
+        self.assertEqual(too_long["status"], "error")
+        self.assertIn("60", too_long["message"])
+
+    def test_library_page_groups_documents_by_category(self):
+        from streamlit.testing.v1 import AppTest
+
+        self.upload("lecture.pdf", pdf_bytes("Computer organization overview."), category="计算机基础")
+        self.upload("calculus.pdf", pdf_bytes("Calculus notes."), category="数学")
+        self.upload("legacy.pdf", pdf_bytes("Legacy notes."))
+
+        def get(url, **options):
+            response = self.http.get(urlsplit(url).path, params=options.get("params"))
+            return SimpleNamespace(ok=response.is_success, json=response.json)
+
+        path = shutil.copyfile(APP_PATH, Path.cwd() / "app.py")
+        Path("local_secrets.py").write_text('DEEPSEEK_API_KEY = ""\n', encoding="utf-8")
+        with patch.object(requests, "get", side_effect=get):
+            app = AppTest.from_file(str(path)).run()
+            self.assertFalse(app.exception)
+            category_box = next(box for box in app.selectbox if box.key == "doc_upload_category")
+            self.assertIn("计算机基础", category_box.options)
+            self.assertIn("数学", category_box.options)
+            self.assertIn("＋ 新建类别…", category_box.options)
+            labels = [expander.label for expander in app.expander]
+            self.assertTrue(any("计算机基础" in label and "1 份资料" in label for label in labels))
+            self.assertTrue(any("数学" in label and "1 份资料" in label for label in labels))
+            self.assertTrue(any("未分类" in label and "1 份资料" in label for label in labels))
 
 
 class ReferenceTests(LocalAPITest):

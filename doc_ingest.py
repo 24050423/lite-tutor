@@ -29,6 +29,9 @@ SUPPORTED_EXTS = {
     ".ppt": ("ppt", "PPT（旧版）"),
 }
 
+DEFAULT_CATEGORY = "未分类"
+MAX_CATEGORY_LENGTH = 60
+
 CONVERT_TIMEOUT = 180  # 秒。大课件转起来慢，给足时间；超时就放弃转换、只留文字
 
 try:
@@ -55,6 +58,25 @@ def save_docs_db(db: dict) -> None:
         temporary.replace(DOCS_DB_PATH)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def normalize_category(value: object) -> str:
+    """清理类别名；旧资料没有类别时归入“未分类”。"""
+    return " ".join(str(value or "").split()) or DEFAULT_CATEGORY
+
+
+def _canonical_category(value: str, documents) -> str:
+    """忽略大小写复用已有类别，避免新建出仅大小写不同的重复类别。"""
+    if value == DEFAULT_CATEGORY:
+        return value
+    existing = {
+        normalize_category(meta.get("category"))
+        for meta in documents
+        if isinstance(meta, dict) and meta.get("category")
+    }
+    existing.discard(DEFAULT_CATEGORY)
+    by_folded = {name.casefold(): name for name in existing}
+    return by_folded.get(value.casefold(), value)
 
 
 def published_documents(db: dict) -> dict[str, str]:
@@ -255,12 +277,15 @@ def _remove_files(*paths: Path) -> None:
             print(f"[DOCS] 清理资料文件失败：{type(exc).__name__}")
 
 
-def ingest(filename: str, contents: bytes, rag_db) -> dict:
+def ingest(filename: str, contents: bytes, rag_db, category: str = DEFAULT_CATEGORY) -> dict:
     """准备文件和索引，确认可用后发布新版本。"""
     ext = Path(filename).suffix.lower()
     if ext not in SUPPORTED_EXTS:
         return {"status": "error",
                 "message": f"不支持的格式 {ext or '（无扩展名）'}，请上传 PDF / Word / PPT"}
+    category = normalize_category(category)
+    if len(category) > MAX_CATEGORY_LENGTH:
+        return {"status": "error", "message": f"类别名称不能超过 {MAX_CATEGORY_LENGTH} 个字符"}
 
     kind, type_label = SUPPORTED_EXTS[ext]
     DOCS_DIR.mkdir(exist_ok=True)
@@ -296,6 +321,7 @@ def ingest(filename: str, contents: bytes, rag_db) -> dict:
 
         with DOCS_LOCK:
             db = load_docs_db()
+            category = _canonical_category(category, db.values())
             old = {key: meta for key, meta in db.items() if meta.get("name") == filename}
             if not sections:
                 old_indexed = any(meta.get("indexed") for meta in old.values())
@@ -308,7 +334,7 @@ def ingest(filename: str, contents: bytes, rag_db) -> dict:
                 "uploaded_at": datetime.now().isoformat(), "pages": pages,
                 "chars": sum(len(text) for _, text in sections), "previewable": ok,
                 "preview_note": reason, "indexed": bool(sections), "note": note,
-                "versioned_index": True,
+                "category": category, "versioned_index": True,
             }
             try:
                 if sections and (rag_db is None or not rag_db.add_document_version(doc_id, filename, sections)):
@@ -379,7 +405,10 @@ def list_all(rag_db) -> list:
     """资料库列表 = 有原件的资料 + 旧知识库里那些只能查到来源名的条目。"""
     with DOCS_LOCK:
         db = load_docs_db()
-        items = sorted(db.values(), key=lambda d: d.get("uploaded_at") or "", reverse=True)
+        items = [
+            {**meta, "category": normalize_category(meta.get("category"))}
+            for meta in sorted(db.values(), key=lambda d: d.get("uploaded_at") or "", reverse=True)
+        ]
         kb_sources = rag_db.list_sources(published_documents(db)) if rag_db else []
 
     known = {d.get("name") for d in items}
@@ -391,6 +420,7 @@ def list_all(rag_db) -> list:
             "name": s,
             "kind": "legacy",
             "type_label": "仅知识库",
+            "category": DEFAULT_CATEGORY,
             "size": 0,
             "uploaded_at": "",
             "pages": None,
